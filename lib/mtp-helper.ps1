@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: GPL-2.0-only
+﻿# SPDX-License-Identifier: GPL-2.0-only
 param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('list', 'scan', 'pull', 'push')]
+  [ValidateSet('list', 'scan', 'pull', 'pulltree', 'push')]
   [string]$Action,
   [string]$StoragePath = '',
   [string]$RelPath = '',
@@ -215,6 +215,36 @@ if ($Action -eq 'pull') {
     }
   }
 
+  $vinfoItem = Find-ChildItem $gameFolder 'vesper.info'
+  if ($vinfoItem -and -not $vinfoItem.IsFolder) {
+    $destRootSh = $sh.NameSpace($DestDir)
+    $destRootSh.CopyHere($vinfoItem, 20)
+    Wait-LocalFileReady (Join-Path $DestDir 'vesper.info') | Out-Null
+  }
+
+  Write-Output 'OK'
+  exit 0
+}
+
+if ($Action -eq 'pulltree') {
+  $srcFolder = Navigate-RelFolder $storageFolder $RelPath $false
+  if (-not $srcFolder) {
+    Write-Output 'MISSING'
+    exit 0
+  }
+  function Copy-MtpRecursive($mtpFolder, [string]$localDir) {
+    New-Item -ItemType Directory -Force -Path $localDir | Out-Null
+    $destSh = $sh.NameSpace($localDir)
+    foreach ($it in $mtpFolder.Items()) {
+      if ($it.IsFolder) {
+        Copy-MtpRecursive $it.GetFolder (Join-Path $localDir $it.Name)
+      } else {
+        $destSh.CopyHere($it, 20)
+        Wait-LocalFileReady (Join-Path $localDir $it.Name) | Out-Null
+      }
+    }
+  }
+  Copy-MtpRecursive $srcFolder $DestDir
   Write-Output 'OK'
   exit 0
 }

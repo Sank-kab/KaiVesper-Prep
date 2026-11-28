@@ -28,7 +28,7 @@ const MIME = {
 };
 
 const sseClients = new Set();
-const job = {proc: null, kind: null, status: 'idle', lastOutput: null, logs: []};
+const job = {proc: null, kind: null, status: 'idle', lastOutput: null, progress: null, logs: []};
 const kaihenJob = {
   proc: null,
   status: 'idle',
@@ -51,12 +51,34 @@ function broadcast(event, data) {
 function pushLog(stream, text) {
   for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
     if (!line) continue;
+    const pm = line.match(/^\[KV_PROG\]\s*(\d+)\|(.*)$/);
+    if (pm) {
+      job.progress = {pct: Math.min(100, Math.max(0, Number(pm[1]))), detail: pm[2].trim()};
+      broadcast('progress', job.progress);
+      continue;
+    }
     const entry = {ts: new Date().toLocaleTimeString(), stream, line};
     job.logs.push(entry);
     if (job.logs.length > 500) job.logs.shift();
     broadcast('log', entry);
     const m = line.match(/^\s+([A-Za-z]:\\.+)$/);
     if (m) job.lastOutput = m[1].trim();
+
+    const wm = line.match(/^Wrote\s+(\d+)\/(\d+)\s+files/i);
+    if (wm) {
+      const done = Number(wm[1]), tot = Number(wm[2]);
+      if (tot > 0) {
+        job.progress = {pct: Math.min(100, Math.round((done / tot) * 100)), detail: `Packing romfs.bin: ${done} / ${tot} files`};
+        broadcast('progress', job.progress);
+      }
+    } else {
+      const mm = line.match(/^\[(\d+)\/(\d+)\]\s+Reading exefs\/ for (.+) over MTP/);
+      if (mm) {
+        const cur = Number(mm[1]), tot = Number(mm[2]);
+        job.progress = {pct: Math.min(100, Math.round(((cur - 0.5) / tot) * 100)), detail: `MTP (${cur}/${tot}): ${mm[3]}`};
+        broadcast('progress', job.progress);
+      }
+    }
   }
 }
 
@@ -211,7 +233,7 @@ function sendJson(res, status, data) {
 }
 
 function getJobState() {
-  return {status: job.status, kind: job.kind, lastOutput: job.lastOutput, logs: job.logs.slice(-150)};
+  return {status: job.status, kind: job.kind, lastOutput: job.lastOutput, progress: job.progress, logs: job.logs.slice(-150)};
 }
 
 function startWorker(scriptName, flag, payload, kind) {
@@ -219,6 +241,7 @@ function startWorker(scriptName, flag, payload, kind) {
   job.kind = kind || null;
   job.status = 'running';
   job.lastOutput = null;
+  job.progress = null;
   broadcast('state', getJobState());
 
   const proc = spawn(process.execPath, [path.join(__dirname, scriptName), flag, JSON.stringify(payload)], {windowsHide: true});
@@ -229,6 +252,11 @@ function startWorker(scriptName, flag, payload, kind) {
   proc.on('close', code => {
     job.proc = null;
     job.status = code === 0 ? 'done' : 'error';
+    if (code === 0 && job.progress) {
+      job.progress = {pct: 100, detail: job.progress.detail.replace(/ETA .+$/, 'Done')};
+    } else if (code !== 0) {
+      job.progress = null;
+    }
     pushLog('info', `--- Finished (exit code ${code}) ---`);
     broadcast('state', getJobState());
   });
@@ -381,10 +409,29 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {ok: true});
     }
 
+    if (pathname === '/api/drives' && req.method === 'GET') {
+      const mtpDevices = await listMtpDevices();
+      return sendJson(res, 200, {drives: detectDrives(), mtpDevices});
+    }
+
     if (pathname === '/api/patch-sd' && req.method === 'POST') {
       if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
       startWorker('prepare-win.cjs', '--patch-sd-json', body, 'patch-sd');
+      return sendJson(res, 200, {ok: true});
+    }
+
+    if (pathname === '/api/update-nro' && req.method === 'POST') {
+      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      const body = await readBody(req);
+      startWorker('prepare-win.cjs', '--update-nro-json', body, 'update-nro');
+      return sendJson(res, 200, {ok: true});
+    }
+
+    if (pathname === '/api/backup-saves' && req.method === 'POST') {
+      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      const body = await readBody(req);
+      startWorker('prepare-win.cjs', '--backup-saves-json', body, 'backup-saves');
       return sendJson(res, 200, {ok: true});
     }
 

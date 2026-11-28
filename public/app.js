@@ -107,9 +107,24 @@ async function inspectKaihenLaunchDir() {
   } catch {}
 }
 
+function renderProgress(prog) {
+  const wrap = $('job-progress-wrap');
+  if (!wrap) return;
+  if (!prog || typeof prog.pct !== 'number') {
+    wrap.classList.add('hidden');
+    return;
+  }
+  const pct = Math.min(100, Math.max(0, Math.round(prog.pct)));
+  wrap.classList.remove('hidden');
+  $('job-progress-pct').textContent = `${pct}%`;
+  $('job-progress-detail').textContent = prog.detail || '';
+  $('job-progress-fill').style.width = `${pct}%`;
+}
+
 function renderJobState(st) {
   const prevStatus = lastJobState.status;
   lastJobState = st || {status: 'idle'};
+  renderProgress(lastJobState.progress || null);
   const running = lastJobState.status === 'running';
   $('btn-start').disabled = running;
   $('btn-sw1-start').disabled = running;
@@ -117,6 +132,8 @@ function renderJobState(st) {
   $('btn-sw1-patch-sd').disabled = running;
   $('btn-patch-folder').disabled = running;
   $('btn-sw1-patch-folder').disabled = running;
+  $('btn-update-nro').disabled = running;
+  $('btn-backup-saves').disabled = running;
   $('btn-kh-patch').disabled = running;
   $('btn-stop').classList.toggle('hidden', !running);
   $('btn-sw1-stop').classList.toggle('hidden', !running);
@@ -531,6 +548,47 @@ $('btn-sw1-patch-sd').addEventListener('click', () => runPatchSd('sw1-sd-drive')
 $('btn-patch-folder').addEventListener('click', runPatchFolder);
 $('btn-sw1-patch-folder').addEventListener('click', runPatchFolder);
 
+const refreshDrives = async () => {
+  try {
+    const res = await api('/api/drives');
+    const mtpDevices = res.mtpDevices || [];
+    const drives = (res.drives && res.drives.length) ? res.drives : (mtpDevices.length ? [] : [{letter: 'D', hasModloader: false}]);
+    populateDriveSelect($('sd-drive'), drives, mtpDevices);
+    populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
+    toast(t('toastDrivesRefreshed', {sd: (res.drives || []).length, mtp: mtpDevices.length}));
+  } catch (e) { toast(e.message, true); }
+};
+$('btn-refresh-drives').addEventListener('click', refreshDrives);
+$('btn-sw1-refresh-drives').addEventListener('click', refreshDrives);
+
+$('btn-update-nro').addEventListener('click', async () => {
+  const activeSel = $('panel-sw1').classList.contains('hidden') ? $('sd-drive') : $('sw1-sd-drive');
+  const val = activeSel ? activeSel.value : '';
+  if (!val) return toast(t('toastNoSdDrive'), true);
+  try {
+    logs = [];
+    lastOutput = null;
+    renderLogs();
+    const payload = val.startsWith('mtp::') ? {mtpPath: val.slice(5)} : {sdDrive: val};
+    await api('/api/update-nro', {method: 'POST', body: JSON.stringify(payload)});
+    toast(t('toastUpdateNroStarted'));
+  } catch (e) { toast(e.message, true); }
+});
+
+$('btn-backup-saves').addEventListener('click', async () => {
+  const activeSel = $('panel-sw1').classList.contains('hidden') ? $('sd-drive') : $('sw1-sd-drive');
+  const val = activeSel ? activeSel.value : '';
+  if (!val) return toast(t('toastNoSdDrive'), true);
+  try {
+    logs = [];
+    lastOutput = null;
+    renderLogs();
+    const payload = val.startsWith('mtp::') ? {mtpPath: val.slice(5)} : {sdDrive: val};
+    await api('/api/backup-saves', {method: 'POST', body: JSON.stringify(payload)});
+    toast(t('toastBackupSavesStarted'));
+  } catch (e) { toast(e.message, true); }
+});
+
 const stopJob = () => api('/api/prepare/stop', {method: 'POST'}).catch(e => toast(e.message, true));
 const openOut = () => {
   if (lastOutput) api('/api/open-folder', {method: 'POST', body: JSON.stringify({path: lastOutput})}).catch(e => toast(e.message, true));
@@ -550,6 +608,7 @@ $('btn-quit').addEventListener('click', async () => {
 
 const ev = new EventSource('/api/events');
 ev.addEventListener('state', e => renderJobState(JSON.parse(e.data)));
+ev.addEventListener('progress', e => renderProgress(JSON.parse(e.data)));
 ev.addEventListener('log', e => { logs.push(JSON.parse(e.data)); if (logs.length > 500) logs.shift(); renderLogs(); });
 ev.addEventListener('kaihen-state', e => renderKaihenState(JSON.parse(e.data)));
 ev.addEventListener('kaihen-log', e => { khLogs.push(JSON.parse(e.data)); if (khLogs.length > 500) khLogs.shift(); renderKhLogs(); });

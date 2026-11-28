@@ -28,6 +28,8 @@
         <span class="pill" id="pill-py">Python...</span>
         <span class="pill" id="pill-nup">nup...</span>
         <button class="btn small accent hidden" id="btn-install-nup" data-i18n="btnInstallNup">1-Click Install nup</button>
+        <button class="btn small ghost" id="btn-update-nro" data-i18n="btnUpdateNro">Update kaivesper.nro</button>
+        <button class="btn small ghost" id="btn-backup-saves" data-i18n="btnBackupSaves">Backup Saves</button>
         <button class="btn small danger" id="btn-quit" data-i18n="btnQuit">Quit</button>
       </div>
     </header>
@@ -72,8 +74,11 @@
         </div>
 
         <div class="field" id="sd-field">
-          <label for="sd-drive" data-i18n="lblSdDrive">MicroSD Drive</label>
-          <select id="sd-drive"></select>
+          <label for="sd-drive" data-i18n="lblSdDrive">MicroSD Drive / Switch 2 MTP</label>
+          <div class="row">
+            <select id="sd-drive"></select>
+            <button class="btn ghost small" id="btn-refresh-drives" title="Refresh SD &amp; MTP">&#x21bb;</button>
+          </div>
         </div>
 
         <div class="field hidden" id="custom-out-field">
@@ -155,8 +160,11 @@
         </div>
 
         <div class="field" id="sw1-sd-field">
-          <label for="sw1-sd-drive" data-i18n="lblSdDrive">MicroSD Drive</label>
-          <select id="sw1-sd-drive"></select>
+          <label for="sw1-sd-drive" data-i18n="lblSdDrive">MicroSD Drive / Switch 2 MTP</label>
+          <div class="row">
+            <select id="sw1-sd-drive"></select>
+            <button class="btn ghost small" id="btn-sw1-refresh-drives" title="Refresh SD &amp; MTP">&#x21bb;</button>
+          </div>
         </div>
 
         <div class="field hidden" id="sw1-custom-out-field">
@@ -279,6 +287,15 @@
       <div class="card-head">
         <h2 data-i18n="sec3Title">Processing Log</h2>
         <button class="btn small ghost" id="btn-clear-log" data-i18n="btnClear">Clear</button>
+      </div>
+      <div class="progress-wrap hidden" id="job-progress-wrap">
+        <div class="progress-head">
+          <span id="job-progress-detail">Working...</span>
+          <strong id="job-progress-pct">0%</strong>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="job-progress-fill" style="width:0%"></div>
+        </div>
       </div>
       <pre class="log" id="log-view">Select a .nup file or Switch 1 exefs/romfs folders and click Start.</pre>
     </section>

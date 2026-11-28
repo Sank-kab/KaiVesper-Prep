@@ -65,3 +65,8 @@ input:focus, select:focus { border-color: var(--cyan); }
 .hidden { display: none !important; }
 .toast { position: fixed; bottom: 20px; right: 20px; background: var(--card2); border: 1px solid var(--cyan); padding: 12px 18px; border-radius: 10px; font-size: 14px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
 .toast.err { border-color: var(--coral); color: #fda4af; }
+.progress-wrap { margin: 2px 0 12px; padding: 10px 12px; border-radius: 10px; background: rgba(15, 23, 42, .85); border: 1px solid var(--border); }
+.progress-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); margin-bottom: 7px; }
+.progress-head strong { color: var(--cyan); font-variant-numeric: tabular-nums; }
+.progress-track { height: 10px; border-radius: 999px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--cyan), #38bdf8, #34d399); transition: width .25s ease; }

@@ -10,9 +10,10 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const {execFileSync} = require('node:child_process');
 const {decodeZbic} = require('./lib/zbic.cjs');
-const {scanMtpGames, pullMtpGameExefs, pushMtpFile} = require('./lib/win-mtp.cjs');
+const {scanMtpGames, pullMtpGameExefs, pullMtpTree, pushMtpFile} = require('./lib/win-mtp.cjs');
 
 const ROOT = __dirname;
 const LIB_DIR = path.join(ROOT, 'lib');
@@ -352,15 +353,39 @@ function detectTempStoragePatch(exefsDir) {
   return detectAutoSdkPatches(exefsDir);
 }
 
-function copyFileStream(src, dst) {
+function copyFileStream(src, dst, label = null) {
   fs.mkdirSync(path.dirname(dst), {recursive: true});
+  const totalBytes = fs.statSync(src).size;
+  const trackProg = totalBytes >= 32 * 1024 * 1024;
   const rfd = fs.openSync(src, 'r');
   const wfd = fs.openSync(dst, 'w');
   try {
     const buf = Buffer.alloc(4 * 1024 * 1024);
     let n;
+    let copied = 0;
+    let lastReportAt = Date.now();
+    let lastPct = -1;
+    const t0 = lastReportAt;
+    const tag = label || `Copying ${path.basename(dst)}`;
+    if (trackProg) {
+      console.log(`[KV_PROG] 0|${tag}: 0.00 / ${(totalBytes / 1073741824).toFixed(2)} GB`);
+    }
     while ((n = fs.readSync(rfd, buf, 0, buf.length, null)) > 0) {
       fs.writeSync(wfd, buf, 0, n);
+      copied += n;
+      if (trackProg) {
+        const now = Date.now();
+        const pct = Math.min(100, Math.floor((copied / totalBytes) * 100));
+        if (pct >= lastPct + 2 || now - lastReportAt >= 1000 || copied === totalBytes) {
+          const elapsed = Math.max(0.1, (now - t0) / 1000);
+          const mbps = (copied / (1024 * 1024)) / elapsed;
+          const remSec = mbps > 0.1 ? Math.max(0, Math.round(((totalBytes - copied) / (1024 * 1024)) / mbps)) : 0;
+          const eta = remSec >= 60 ? `${Math.floor(remSec / 60)}m ${remSec % 60}s` : `${remSec}s`;
+          console.log(`[KV_PROG] ${pct}|${tag}: ${(copied / 1073741824).toFixed(2)} / ${(totalBytes / 1073741824).toFixed(2)} GB · ${mbps.toFixed(0)} MB/s · ETA ${eta}`);
+          lastReportAt = now;
+          lastPct = pct;
+        }
+      }
     }
   } finally {
     fs.closeSync(rfd);
@@ -424,6 +449,279 @@ function copyCleanExefsDir(srcExefsDir, dstExefsDir) {
     } catch {}
   }
   return {modules: nsoList.map(f => f.name), totalBytes};
+}
+
+/* --- Profile Metadata (icon.jpg + vesper.info + SAC/NACP Host Compatibility) --- */
+const NOTABLE_SAC_SERVICES = new Set([
+  'nfc:user', 'nfp:user', 'ldn:u', 'bcat:u', 'friend:u', 'irs', 'mii:u', 'pctl', 'caps:su'
+]);
+
+function parseNpdmCompat(buf) {
+  const out = {sys_res_mb: 0, ldn: 0, nfc: 0, sac_special: []};
+  if (!buf || buf.length < 0x80 || buf.toString('ascii', 0, 4) !== 'META') return out;
+  const sysResBytes = buf.readUInt32LE(0x14);
+  if (sysResBytes > 0) out.sys_res_mb = Math.ceil(sysResBytes / (1024 * 1024));
+  const aci0Off = buf.readUInt32LE(0x70);
+  const aci0Sz = buf.readUInt32LE(0x74);
+  if (aci0Off >= 0x80 && aci0Sz >= 0x40 && aci0Off + aci0Sz <= buf.length &&
+      buf.toString('ascii', aci0Off, aci0Off + 4) === 'ACI0') {
+    const sacRel = buf.readUInt32LE(aci0Off + 0x28);
+    const sacSz = buf.readUInt32LE(aci0Off + 0x2c);
+    let p = aci0Off + sacRel;
+    const end = Math.min(buf.length, p + sacSz);
+    const seen = new Set();
+    while (p < end) {
+      const ctrl = buf[p++];
+      const len = (ctrl & 0x0f) + 1;
+      if (p + len > end) break;
+      const isServer = Boolean(ctrl & 0x80);
+      const svc = buf.toString('ascii', p, p + len).replace(/\0+$/, '');
+      p += len;
+      if (isServer || !svc) continue;
+      if (svc.startsWith('ldn')) out.ldn = 1;
+      if (svc.startsWith('nfc') || svc.startsWith('nfp')) out.nfc = 1;
+      if (NOTABLE_SAC_SERVICES.has(svc) && !seen.has(svc)) {
+        seen.add(svc);
+        out.sac_special.push(svc);
+      }
+    }
+  }
+  return out;
+}
+
+function parseNacpCompat(buf) {
+  const out = {title: '', version: '', save_mb: 0, cache_mb: 0, bcat_mb: 0, ldn: 0};
+  if (!buf || buf.length < 0x3200) return out;
+  const readCstr = (b, off, maxLen) => {
+    const slice = b.subarray(off, Math.min(b.length, off + maxLen));
+    const nul = slice.indexOf(0);
+    return (nul >= 0 ? slice.subarray(0, nul) : slice).toString('utf8').trim();
+  };
+  const fmt = buf.length > 0x3444 ? buf[0x3444] : 0;
+  let langBuf = buf;
+  let langCount = 16;
+  if (fmt === 1) {
+    try {
+      const csz = buf.readUInt16LE(0);
+      if (csz > 0 && 2 + csz <= 0x3000) {
+        langBuf = zlib.inflateRawSync(buf.subarray(2, 2 + csz));
+        langCount = Math.min(32, Math.floor(langBuf.length / 0x300));
+      }
+    } catch { langCount = 0; }
+  }
+  for (const idx of [0, 1, 5, 2, 3, 4, 7, 9, 13, 12]) {
+    if (idx < langCount) {
+      const t = readCstr(langBuf, idx * 0x300, 0x200);
+      if (t) { out.title = t; break; }
+    }
+  }
+  if (!out.title) {
+    for (let i = 0; i < langCount; i++) {
+      const t = readCstr(langBuf, i * 0x300, 0x200);
+      if (t) { out.title = t; break; }
+    }
+  }
+  out.version = readCstr(buf, 0x3060, 0x10);
+  const saveBytes = Number(buf.readBigUInt64LE(0x3080));
+  const saveMaxBytes = Number(buf.readBigUInt64LE(0x3148));
+  const effSave = Math.max(saveBytes, saveMaxBytes);
+  if (effSave > 0) out.save_mb = Math.ceil(effSave / (1024 * 1024));
+  const bcatBytes = Number(buf.readBigUInt64LE(0x30a0));
+  if (bcatBytes > 0) out.bcat_mb = Math.ceil(bcatBytes / (1024 * 1024));
+  const cacheBytes = Number(buf.readBigUInt64LE(0x3170));
+  if (cacheBytes > 0) out.cache_mb = Math.ceil(cacheBytes / (1024 * 1024));
+  if (buf.readBigUInt64LE(0x30b0) !== 0n) out.ldn = 1;
+  return out;
+}
+
+function writeVesperInfo(outProfileDir, updates) {
+  const infoPath = path.join(outProfileDir, 'vesper.info');
+  const existing = {};
+  if (fs.existsSync(infoPath)) {
+    try {
+      for (const line of fs.readFileSync(infoPath, 'utf8').split(/\r?\n/)) {
+        const eq = line.indexOf('=');
+        if (eq > 0) existing[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+      }
+    } catch {}
+  }
+  const merged = {...existing};
+  for (const [k, v] of Object.entries(updates || {})) {
+    if (v === undefined || v === null || v === '') continue;
+    if (Array.isArray(v)) {
+      if (v.length) merged[k] = v.join(',');
+    } else {
+      merged[k] = String(v).replace(/[\r\n]+/g, ' ').trim();
+    }
+  }
+  const order = ['title', 'version', 'title_id', 'save_mb', 'cache_mb', 'bcat_mb', 'sys_res_mb', 'ldn', 'nfc', 'sac_special'];
+  const lines = [];
+  for (const k of order) {
+    if (merged[k] !== undefined && merged[k] !== '') lines.push(`${k}=${merged[k]}`);
+  }
+  if (!lines.length) return false;
+  const content = lines.join('\n') + '\n';
+  if (fs.existsSync(infoPath) && fs.readFileSync(infoPath, 'utf8') === content) return false;
+  fs.writeFileSync(infoPath, content, 'utf8');
+  return true;
+}
+
+function extractNupMetaAndIcon(nupFile, baseIdx, codeIdx, outProfileDir) {
+  const {pyBin, pyArgs} = resolveWindowsNup();
+  const py = `
+import json, pathlib, sys
+from nup.read import NupReader
+from nup import format as F, meta as M
+
+nup_file, base_idx, code_idx, out_dir = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), pathlib.Path(sys.argv[4])
+info = {}
+with NupReader(nup_file) as r:
+    def get_recs(idx):
+        p = r.packages[idx]
+        if p.meta_size <= 0:
+            return {}
+        return M.parse_block(bytes(r._mm[p.meta_offset:p.meta_offset + p.meta_size]))
+    brecs = get_recs(base_idx)
+    crecs = get_recs(code_idx) if code_idx != base_idx else brecs
+    recs = dict(brecs)
+    recs.update(crecs)
+
+    title = ""
+    if F.TLV_TITLE_NAME in recs:
+        title = recs[F.TLV_TITLE_NAME].decode("utf-8", errors="ignore").strip()
+    if not title and F.TLV_LOCALIZED_TITLES in recs:
+        loc = M.decode_localized(recs[F.TLV_LOCALIZED_TITLES])
+        for lang in (b"en-us", b"en-gb", b"it", b"en"):
+            if lang in loc:
+                title = loc[lang].decode("utf-8", errors="ignore").strip()
+                break
+        if not title and loc:
+            title = next(iter(loc.values())).decode("utf-8", errors="ignore").strip()
+    if title:
+        info["title"] = title
+    if F.TLV_DISPLAY_VERSION in recs:
+        ver = recs[F.TLV_DISPLAY_VERSION].decode("utf-8", errors="ignore").strip()
+        if ver:
+            info["version"] = ver
+
+    icon_bytes = recs.get(F.TLV_ICON)
+    if not icon_bytes and F.TLV_LOCALIZED_ICONS in recs:
+        loc_i = M.decode_localized(recs[F.TLV_LOCALIZED_ICONS])
+        for lang in (b"en-us", b"en-gb", b"it", b"en"):
+            if lang in loc_i:
+                icon_bytes = loc_i[lang]
+                break
+        if not icon_bytes and loc_i:
+            icon_bytes = next(iter(loc_i.values()))
+    if icon_bytes and len(icon_bytes) > 16 and icon_bytes[:2] == b"\\xff\\xd8":
+        (out_dir / "icon.jpg").write_bytes(icon_bytes)
+        info["has_icon"] = True
+
+    npdm = crecs.get(F.TLV_NPDM) or brecs.get(F.TLV_NPDM)
+    if npdm:
+        info["npdm_hex"] = npdm.hex()
+print(json.dumps(info))
+`;
+  try {
+    const raw = execFileSync(pyBin, [...pyArgs, '-c', py, nupFile, String(baseIdx), String(codeIdx), outProfileDir], {
+      encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: nupEnv()
+    });
+    const parsed = JSON.parse(String(raw || '{}').trim() || '{}');
+    const updates = {};
+    if (parsed.title) updates.title = parsed.title;
+    if (parsed.version) updates.version = parsed.version;
+    if (parsed.npdm_hex) {
+      const nc = parseNpdmCompat(Buffer.from(parsed.npdm_hex, 'hex'));
+      if (nc.sys_res_mb) updates.sys_res_mb = nc.sys_res_mb;
+      if (nc.ldn) updates.ldn = 1;
+      if (nc.nfc) updates.nfc = 1;
+      if (nc.sac_special.length) updates.sac_special = nc.sac_special;
+    }
+    writeVesperInfo(outProfileDir, updates);
+    return {title: parsed.title || null, hasIcon: Boolean(parsed.has_icon), sac: updates.sac_special || []};
+  } catch {
+    return {title: null, hasIcon: false, sac: []};
+  }
+}
+
+function extractFolderMetaAndIcon(srcExefsDir, outProfileDir) {
+  const candidates = [];
+  if (srcExefsDir) {
+    candidates.push(srcExefsDir);
+    const parent = path.dirname(srcExefsDir);
+    candidates.push(parent, path.join(parent, 'control'), path.join(parent, 'Control'));
+  }
+  const updates = {};
+  let hasIcon = fs.existsSync(path.join(outProfileDir, 'icon.jpg'));
+
+  if (srcExefsDir && fs.existsSync(path.join(srcExefsDir, 'main.npdm'))) {
+    try {
+      const nc = parseNpdmCompat(fs.readFileSync(path.join(srcExefsDir, 'main.npdm')));
+      if (nc.sys_res_mb) updates.sys_res_mb = nc.sys_res_mb;
+      if (nc.ldn) updates.ldn = 1;
+      if (nc.nfc) updates.nfc = 1;
+      if (nc.sac_special.length) updates.sac_special = nc.sac_special;
+    } catch {}
+  }
+
+  for (const dir of candidates) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    let ents;
+    try { ents = fs.readdirSync(dir); } catch { continue; }
+    for (const f of ents) {
+      const low = f.toLowerCase();
+      const full = path.join(dir, f);
+      if (!updates.title && low === 'control.nacp') {
+        try {
+          const nc = parseNacpCompat(fs.readFileSync(full));
+          if (nc.title) updates.title = nc.title;
+          if (nc.version) updates.version = nc.version;
+          if (nc.save_mb) updates.save_mb = nc.save_mb;
+          if (nc.cache_mb) updates.cache_mb = nc.cache_mb;
+          if (nc.bcat_mb) updates.bcat_mb = nc.bcat_mb;
+          if (nc.ldn) updates.ldn = 1;
+        } catch {}
+      }
+      if (!hasIcon && (low === 'icon.jpg' || low === 'icon_americanenglish.dat' || low === 'icon_britishenglish.dat' || (low.startsWith('icon_') && low.endsWith('.dat')))) {
+        try {
+          const b = fs.readFileSync(full);
+          if (b.length > 16 && b[0] === 0xff && b[1] === 0xd8) {
+            fs.writeFileSync(path.join(outProfileDir, 'icon.jpg'), b);
+            hasIcon = true;
+          }
+        } catch {}
+      }
+    }
+  }
+  const wrote = writeVesperInfo(outProfileDir, updates);
+  return {title: updates.title || null, hasIcon, wrote};
+}
+
+function scanExefsStaticCompat(exefsDir) {
+  const out = {ldn: 0, nfc: 0, sac_special: []};
+  try {
+    const mainPath = path.join(exefsDir, 'main');
+    if (!fs.existsSync(mainPath)) return out;
+    const raw = fs.readFileSync(mainPath);
+    if (raw.length < 0x100 || raw.toString('ascii', 0, 4) !== 'NSO0') return out;
+    const ro = decompressNsoSection(raw, 1);
+    const checks = [
+      ['_ZN2nn3ldn', 'ldn:u', 'ldn'],
+      ['_ZN2nn3nfp', 'nfp:user', 'nfc'],
+      ['_ZN2nn3nfc', 'nfc:user', 'nfc'],
+      ['_ZN2nn4bcat', 'bcat:u', null],
+      ['_ZN2nn7friends', 'friend:u', null],
+      ['_ZN2nn2fs17MountCacheStorage', 'cache', null]
+    ];
+    for (const [sym, label, flag] of checks) {
+      if (ro.indexOf(sym) >= 0) {
+        if (flag === 'ldn') out.ldn = 1;
+        if (flag === 'nfc') out.nfc = 1;
+        if (label !== 'cache') out.sac_special.push(label);
+      }
+    }
+  } catch {}
+  return out;
 }
 
 function parseNupPackages(nupFile) {
@@ -557,6 +855,13 @@ function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch
       } else {
         console.log('      No SDK auto-patches needed (FinishStartupLogo present, no MountTemporaryStorage).');
       }
+    }
+
+    // Export icon.jpg + vesper.info (clean title, version, and NPDM/SAC Host compatibility info)
+    const metaOut = extractNupMetaAndIcon(nupFile, basePkg.index, codePkg.index, finalOut);
+    writeVesperInfo(finalOut, {title_id: codePkg.titleId});
+    if (metaOut.title || metaOut.hasIcon) {
+      console.log(`      [META] Exported ${metaOut.hasIcon ? 'icon.jpg + ' : ''}vesper.info${metaOut.title ? ` ("${metaOut.title}")` : ''}`);
     }
 
     // 3) Extract & build romfs.bin
@@ -717,6 +1022,10 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
           console.log('      [WARN] Skipped SDK auto-patch check: ' + e.message);
         }
       }
+      const metaOut = extractFolderMetaAndIcon(resolvedExe, finalOut);
+      if (metaOut.title || metaOut.hasIcon || metaOut.wrote) {
+        console.log(`      [META] Exported ${metaOut.hasIcon ? 'icon.jpg + ' : ''}vesper.info${metaOut.title ? ` ("${metaOut.title}")` : ''}`);
+      }
     } else {
       console.log('\n[1/2] No exefs/ folder specified (RomFS-only install).');
     }
@@ -732,7 +1041,7 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
       const st = fs.statSync(resolvedRom);
       if (st.isFile()) {
         console.log(`\n[2/2] Copying romfs.bin (${(st.size / 1024 / 1024 / 1024).toFixed(2)} GB) to SD...`);
-        copyFileStream(resolvedRom, path.join(finalOut, 'romfs.bin'));
+        copyFileStream(resolvedRom, path.join(finalOut, 'romfs.bin'), 'Copying romfs.bin');
       } else if (st.isDirectory()) {
         if (packRomfs) {
           console.log('\n[2/2] Packing loose romfs/ into romfs.bin directly on PC (fast load on Switch 2)...');
@@ -886,6 +1195,27 @@ function patchExistingMtpGames({mtpPath}) {
           console.log(`[META]    ${item.label}: uploaded exefs/meta.bin (${metaDesc})`);
           changed = true;
         }
+      }
+
+      // Generate/upload vesper.info (SAC / Host compatibility hints) if missing
+      const staticCompat = scanExefsStaticCompat(exefsDir);
+      const npdmPath2 = path.join(exefsDir, 'main.npdm');
+      const compatUpdates = {};
+      if (fs.existsSync(npdmPath2)) {
+        const nc = parseNpdmCompat(fs.readFileSync(npdmPath2));
+        if (nc.sys_res_mb) compatUpdates.sys_res_mb = nc.sys_res_mb;
+        if (nc.ldn) compatUpdates.ldn = 1;
+        if (nc.nfc) compatUpdates.nfc = 1;
+        if (nc.sac_special.length) compatUpdates.sac_special = nc.sac_special;
+      } else {
+        if (staticCompat.ldn) compatUpdates.ldn = 1;
+        if (staticCompat.nfc) compatUpdates.nfc = 1;
+        if (staticCompat.sac_special.length) compatUpdates.sac_special = staticCompat.sac_special;
+      }
+      if (Object.keys(compatUpdates).length && writeVesperInfo(workDir, compatUpdates)) {
+        pushMtpFile(storagePath, item.relPath, path.join(workDir, 'vesper.info'));
+        console.log(`[COMPAT]  ${item.label}: uploaded vesper.info (${(compatUpdates.sac_special || []).join(', ') || 'checked'})`);
+        changed = true;
       }
 
       if (changed) updated++;
@@ -1045,6 +1375,24 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
       }
     }
 
+    const staticCompat = scanExefsStaticCompat(exefsDir);
+    const compatUpdates = {};
+    if (fs.existsSync(path.join(exefsDir, 'main.npdm'))) {
+      const nc = parseNpdmCompat(fs.readFileSync(path.join(exefsDir, 'main.npdm')));
+      if (nc.sys_res_mb) compatUpdates.sys_res_mb = nc.sys_res_mb;
+      if (nc.ldn) compatUpdates.ldn = 1;
+      if (nc.nfc) compatUpdates.nfc = 1;
+      if (nc.sac_special.length) compatUpdates.sac_special = nc.sac_special;
+    } else {
+      if (staticCompat.ldn) compatUpdates.ldn = 1;
+      if (staticCompat.nfc) compatUpdates.nfc = 1;
+      if (staticCompat.sac_special.length) compatUpdates.sac_special = staticCompat.sac_special;
+    }
+    if (Object.keys(compatUpdates).length && writeVesperInfo(item.dir, compatUpdates)) {
+      console.log(`[COMPAT]  ${item.label}: updated vesper.info (${(compatUpdates.sac_special || []).join(', ') || 'checked'})`);
+      changed = true;
+    }
+
     if (changed) updated++;
   }
 
@@ -1056,24 +1404,150 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
   return baseRoot;
 }
 
+async function updateKaivesperNro({sdDrive = null, mtpPath = null, localFile = null}) {
+  const hasMtp = Boolean(mtpPath && String(mtpPath).trim());
+  const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+  if (!hasMtp && !letter) fail('Select a MicroSD drive or connected Switch 2 (MTP) first.');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kvp-nro-'));
+  const tmpNro = path.join(tmpDir, 'kaivesper.nro');
+
+  try {
+    let sourceDesc = '';
+    if (localFile && fs.existsSync(path.resolve(localFile))) {
+      fs.copyFileSync(path.resolve(localFile), tmpNro);
+      sourceDesc = path.basename(localFile);
+      console.log(`Using local build: ${path.resolve(localFile)}`);
+    } else {
+      console.log('Checking latest KaiVesper release on GitHub (Sank-kab/KaiVesper)...');
+      const res = await fetch('https://api.github.com/repos/Sank-kab/KaiVesper/releases', {
+        headers: {'User-Agent': 'KaiVesper-Prep', Accept: 'application/vnd.github+json'}
+      });
+      if (!res.ok) fail(`GitHub API error: HTTP ${res.status}`);
+      const releases = await res.json();
+      let asset = null;
+      let tag = '';
+      for (const rel of (Array.isArray(releases) ? releases : [])) {
+        if (rel.draft) continue;
+        const found = (rel.assets || []).find(a => a.name && a.name.toLowerCase() === 'kaivesper.nro');
+        if (found && found.browser_download_url) {
+          asset = found;
+          tag = rel.tag_name || 'latest';
+          break;
+        }
+      }
+      if (!asset) fail('Could not find a kaivesper.nro release asset on GitHub.');
+      console.log(`Downloading KaiVesper ${tag} (${(asset.size / 1024).toFixed(0)} KB)...`);
+      const dl = await fetch(asset.browser_download_url, {headers: {'User-Agent': 'KaiVesper-Prep'}});
+      if (!dl.ok) fail(`Download failed: HTTP ${dl.status}`);
+      const buf = Buffer.from(await dl.arrayBuffer());
+      fs.writeFileSync(tmpNro, buf);
+      sourceDesc = tag;
+    }
+
+    const hdr = fs.readFileSync(tmpNro);
+    if (hdr.length < 0x80 || hdr.toString('ascii', 0x10, 0x14) !== 'NRO0') {
+      fail('Downloaded file is not a valid Switch NRO binary (missing NRO0 header).');
+    }
+
+    if (hasMtp) {
+      console.log('Uploading kaivesper.nro to Switch 2 (/switch/kaivesper.nro) over MTP...');
+      pushMtpFile(String(mtpPath).trim(), 'switch', tmpNro);
+      console.log(`\nDONE! KaiVesper (${sourceDesc}) updated on Switch 2 via MTP (/switch/kaivesper.nro)!`);
+      console.log('Reopen hbmenu -> KaiVesper on your Switch 2 to use the new version.');
+    } else {
+      const switchDir = `${letter}:\\switch`;
+      fs.mkdirSync(switchDir, {recursive: true});
+      const dst = path.join(switchDir, 'kaivesper.nro');
+      fs.copyFileSync(tmpNro, dst);
+      console.log(`\nDONE! KaiVesper (${sourceDesc}) installed to:\n  ${switchDir}`);
+    }
+  } finally {
+    try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch {}
+  }
+}
+
+function countDirStats(dir) {
+  let files = 0;
+  let bytes = 0;
+  if (!fs.existsSync(dir)) return {files, bytes};
+  for (const ent of fs.readdirSync(dir, {withFileTypes: true})) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      const sub = countDirStats(full);
+      files += sub.files;
+      bytes += sub.bytes;
+    } else if (ent.isFile()) {
+      files++;
+      bytes += fs.statSync(full).size;
+    }
+  }
+  return {files, bytes};
+}
+
+function backupVesperSaves({sdDrive = null, mtpPath = null, outDir = null}) {
+  const hasMtp = Boolean(mtpPath && String(mtpPath).trim());
+  const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+  if (!hasMtp && !letter) fail('Select a MicroSD drive or connected Switch 2 (MTP) first.');
+
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const baseOut = (outDir && String(outDir).trim())
+    ? path.resolve(String(outDir).trim())
+    : path.join(os.homedir(), '.kaivesper-prep', 'save-backups');
+  const destDir = path.join(baseOut, `vesper-saves-${stamp}`);
+
+  if (hasMtp) {
+    console.log('Backing up KaiVesper isolated saves (/vesper/saves) from Switch 2 over MTP...');
+    fs.mkdirSync(destDir, {recursive: true});
+    const res = pullMtpTree(String(mtpPath).trim(), 'vesper/saves', destDir);
+    if (res === 'MISSING') {
+      try { fs.rmSync(destDir, {recursive: true, force: true}); } catch {}
+      fail('No /vesper/saves/ folder found on Switch 2 yet (enable Auto Save-Swap in KaiVesper first).');
+    }
+  } else {
+    const srcSaves = `${letter}:\\vesper\\saves`;
+    if (!fs.existsSync(srcSaves)) {
+      fail(`No save backups found on MicroSD: ${srcSaves}`);
+    }
+    console.log(`Backing up KaiVesper isolated saves from ${srcSaves}...`);
+    copyDirRecursive(srcSaves, destDir);
+    const hostsCfg = `${letter}:\\vesper\\hosts.cfg`;
+    if (fs.existsSync(hostsCfg)) {
+      fs.copyFileSync(hostsCfg, path.join(destDir, 'hosts.cfg'));
+    }
+  }
+
+  const stats = countDirStats(destDir);
+  console.log(`\nDONE! Backed up ${stats.files} save file(s) (${(stats.bytes / 1024 / 1024).toFixed(2)} MB) to:`);
+  console.log(`  ${destDir}`);
+  return destDir;
+}
+
 if (require.main === module) {
   const args = process.argv.slice(2);
-  try {
+  (async () => {
     if (args[0] === '--prepare-json') {
       prepareNup(JSON.parse(args[1]));
     } else if (args[0] === '--prepare-sw1-json') {
       prepareSw1(JSON.parse(args[1]));
     } else if (args[0] === '--patch-sd-json') {
       patchExistingSdGames(JSON.parse(args[1]));
+    } else if (args[0] === '--update-nro-json') {
+      await updateKaivesperNro(JSON.parse(args[1]));
+    } else if (args[0] === '--backup-saves-json') {
+      backupVesperSaves(JSON.parse(args[1]));
     } else {
       console.log('Usage: node prepare-win.cjs --prepare-json \'{"nupPath":"...","gameName":"..."}\'');
       console.log('   or: node prepare-win.cjs --prepare-sw1-json \'{"exefsPath":"...","romfsPath":"...","gameName":"..."}\'');
       console.log('   or: node prepare-win.cjs --patch-sd-json \'{"sdDrive":"D"}\'');
+      console.log('   or: node prepare-win.cjs --update-nro-json \'{"sdDrive":"D"}\'');
+      console.log('   or: node prepare-win.cjs --backup-saves-json \'{"sdDrive":"D"}\'');
     }
-  } catch (err) {
+  })().catch(err => {
     console.error('ERROR: ' + (err.message || err));
     process.exit(1);
-  }
+  });
 }
 
-module.exports = {resolveWindowsNup, nupEnv, prepareNup, prepareSw1, patchExistingSdGames, inspectSw1Folder, detectAutoSdkPatches, VENV_DIR, DEFAULT_OUT_BASE};
+module.exports = {resolveWindowsNup, nupEnv, prepareNup, prepareSw1, patchExistingSdGames, updateKaivesperNro, backupVesperSaves, inspectSw1Folder, detectAutoSdkPatches, VENV_DIR, DEFAULT_OUT_BASE};
