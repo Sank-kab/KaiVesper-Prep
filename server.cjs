@@ -13,6 +13,7 @@ const {
   detectWslNode,
   toWslPath,
   inspectKaihenDir,
+  findLatestStockKaihenDir,
   listLanIps,
   findNs2jbDir,
   ensureNs2jb
@@ -281,7 +282,7 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
 
   let resolvedNs2jb;
   try {
-    resolvedNs2jb = await ensureNs2jb(ns2jbDir, msg => pushKaihenLog('info', msg));
+    resolvedNs2jb = await ensureNs2jb(ns2jbDir, msg => pushKaihenLog('info', msg), {requireNewLayout: info.layout === 'sdcard'});
   } catch (err) {
     kaihenJob.status = 'error';
     pushKaihenLog('stderr', 'Failed to prepare ns2jb: ' + (err.message || err));
@@ -289,8 +290,12 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
     return;
   }
 
-  if (!info.patched) {
-    pushKaihenLog('info', 'Note: This folder does not contain .kaivesper-patched.json (if stock kaiHEN, use "Patch & Build kaiHEN" first for on-console Hot-Swap!).');
+  if (info.nativeLfs && info.metaMerge) {
+    pushKaihenLog('info', `Detected KaiVesper-patched kaiHEN ${info.tag || '20261128.1'} (Built-in LayeredFS + meta.bin auto-merge + loose IPS — full compatibility!).`);
+  } else if (info.nativeLfs) {
+    pushKaihenLog('info', `Detected stock kaiHEN ${info.tag || '20261128+'} with Built-in LayeredFS (Tip: use "Patch & Build kaiHEN" to enable meta.bin auto-merge for maximum compatibility).`);
+  } else if (!info.patched) {
+    pushKaihenLog('info', 'Note: This looks like an older stock kaiHEN folder. Use "Patch & Build kaiHEN" or "Download Latest kaiHEN" for Hot-Swapping.');
   }
 
   let proc;
@@ -313,7 +318,7 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
       '#!/bin/bash',
       'set -eu',
       'mkdir -p "$HOME/.kaivesper-prep/ns2jb"',
-      'cp -ru ' + shq(wslNs2jbSrc) + '/. "$HOME/.kaivesper-prep/ns2jb/"',
+      'cp -rf ' + shq(wslNs2jbSrc) + '/. "$HOME/.kaivesper-prep/ns2jb/"',
       'cd "$HOME/.kaivesper-prep/ns2jb"',
       'exec ' + shq(wslNode.nodeBin) + ' "$HOME/.kaivesper-prep/ns2jb/hen.cjs" --dir ' + shq(wslTargetDir) + (ipArg ? ' ' + shq(ipArg) : '')
     ].join('\n') + '\n';
@@ -366,8 +371,9 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/env' && req.method === 'GET') {
       const [py, nup, docker, mtpDevices] = await Promise.all([checkPython(), checkNup(), detectDocker(), listMtpDevices()]);
       const defaultKaihenInfo = inspectKaihenDir(DEFAULT_PATCHED_DIR);
+      const defaultStockKaihenInfo = findLatestStockKaihenDir();
       return sendJson(res, 200, {
-        apiVersion: 4,
+        apiVersion: 5,
         node: process.version,
         python: py,
         nup,
@@ -377,6 +383,7 @@ const server = http.createServer(async (req, res) => {
         lanIps: listLanIps(),
         ns2jbDir: findNs2jbDir(null),
         defaultPatchedKaihen: defaultKaihenInfo,
+        defaultStockKaihen: defaultStockKaihenInfo,
         defaultOut: DEFAULT_OUT_BASE,
         job: getJobState(),
         kaihen: getKaihenState()
@@ -439,6 +446,13 @@ const server = http.createServer(async (req, res) => {
       if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
       startWorker('kaihen-win.cjs', '--patch-json', body, 'kaihen-patch');
+      return sendJson(res, 200, {ok: true});
+    }
+
+    if (pathname === '/api/kaihen/download-stock' && req.method === 'POST') {
+      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      const body = await readBody(req);
+      startWorker('kaihen-win.cjs', '--download-stock-json', body, 'kaihen-stock');
       return sendJson(res, 200, {ok: true});
     }
 

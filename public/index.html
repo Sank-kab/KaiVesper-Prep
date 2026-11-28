@@ -195,18 +195,18 @@
     <!-- MODE 3: KAIHEN PATCH & LAUNCH -->
     <section class="card hidden" id="panel-kaihen">
       <div class="card-head">
-        <h2 data-i18n="khPatchTitle">1. Patch &amp; Build kaiHEN (ro:dmnt FS Helpers)</h2>
+        <h2 data-i18n="khPatchTitle">1. Prepare kaiHEN 20261128.1 (Built-in LayeredFS + meta.bin)</h2>
         <span class="pill" id="pill-docker">Docker...</span>
       </div>
       <p class="hint" data-i18n-html="khPatchDesc">
-        Automatically downloads <code>ouncebrew/kaihen</code> (<code>20261117.1</code>) and the 3 <code>ro:dmnt</code> FS helper patches from <code>switch2-modbridge</code>, compiles them via Docker, and builds a ready-to-launch patched kaiHEN folder for KaiVesper Hot-Swapping.
+        <strong>Recommended:</strong> Click <strong>Patch &amp; Build kaiHEN</strong> to compile official <code>kaiHEN 20261128.1</code> with KaiVesper's <code>meta.bin</code> auto-merge &amp; loose-<code>exefs/</code> IPS support (maximum game compatibility). Or download stock <code>20261128.1</code> with zero Docker.
       </p>
 
       <div class="grid">
         <div class="field full">
-          <label for="kh-stock-dir" data-i18n="lblKhStockDir">Stock kaiHEN folder (optional — leave blank to auto-download 20261117.1)</label>
+          <label for="kh-stock-dir" data-i18n="lblKhStockDir">Stock kaiHEN folder (optional — leave blank to auto-download 20261128.1)</label>
           <div class="row">
-            <input type="text" id="kh-stock-dir" data-i18n-placeholder="phKhStockDir" placeholder="Blank = auto-download official kaiHEN-20261117.1.zip" />
+            <input type="text" id="kh-stock-dir" data-i18n-placeholder="phKhStockDir" placeholder="Blank = auto-download official kaiHEN-20261128.1.zip" />
             <button class="btn ghost" id="btn-browse-kh-stock" data-i18n="btnBrowse">Browse...</button>
           </div>
         </div>
@@ -214,14 +214,15 @@
         <div class="field full">
           <label for="kh-out-dir" data-i18n="lblKhOutDir">Output patched kaiHEN folder (optional — blank = default)</label>
           <div class="row">
-            <input type="text" id="kh-out-dir" data-i18n-placeholder="phKhOutDir" placeholder="Blank = %USERPROFILE%\.kaivesper-prep\kaiHEN-20261117.1-kaivesper-patched" />
+            <input type="text" id="kh-out-dir" data-i18n-placeholder="phKhOutDir" placeholder="Blank = %USERPROFILE%\.kaivesper-prep\kaiHEN-20261128.1-kaivesper-patched" />
             <button class="btn ghost" id="btn-browse-kh-out" data-i18n="btnBrowse">Browse...</button>
           </div>
         </div>
       </div>
 
       <div class="actions">
-        <button class="btn primary" id="btn-kh-patch" data-i18n="btnKhPatch">Patch &amp; Build kaiHEN</button>
+        <button class="btn primary" id="btn-kh-patch" data-i18n="btnKhPatch">Patch &amp; Build kaiHEN 20261128.1 (LFS + meta.bin)</button>
+        <button class="btn accent" id="btn-kh-download-stock" data-i18n="btnKhDownloadStock">Download Stock kaiHEN (Native LFS — No Docker)</button>
         <button class="btn danger hidden" id="btn-kh-patch-stop" data-i18n="btnStop">Cancel</button>
         <button class="btn ghost hidden" id="btn-kh-open-out" data-i18n="btnOpenOut">Open output folder</button>
       </div>

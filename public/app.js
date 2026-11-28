@@ -86,7 +86,13 @@ function renderKaihenDirBadge(info) {
     return;
   }
   badge.classList.remove('hidden', 'ok', 'warn', 'err');
-  if (info.valid && info.patched) {
+  if (info.valid && info.nativeLfs && info.metaMerge) {
+    badge.textContent = t('khBadgeNativeLfsMeta') + (info.tag ? ` (${info.tag})` : '');
+    badge.classList.add('ok');
+  } else if (info.valid && info.nativeLfs) {
+    badge.textContent = t('khBadgeNativeLfs') + (info.tag ? ` (${info.tag})` : '');
+    badge.classList.add('ok');
+  } else if (info.valid && info.patched) {
     badge.textContent = t('khBadgePatched');
     badge.classList.add('ok');
   } else if (info.valid) {
@@ -134,6 +140,7 @@ function renderJobState(st) {
   $('btn-sw1-patch-folder').disabled = running;
   $('btn-update-nro').disabled = running;
   $('btn-backup-saves').disabled = running;
+  $('btn-kh-download-stock').disabled = running;
   $('btn-kh-patch').disabled = running;
   $('btn-stop').classList.toggle('hidden', !running);
   $('btn-sw1-stop').classList.toggle('hidden', !running);
@@ -141,7 +148,7 @@ function renderJobState(st) {
   lastOutput = lastJobState.lastOutput || null;
   $('btn-open-out').classList.toggle('hidden', !lastOutput || running);
   $('btn-sw1-open-out').classList.toggle('hidden', !lastOutput || running);
-  $('btn-kh-open-out').classList.toggle('hidden', !lastOutput || running || lastJobState.kind !== 'kaihen-patch');
+  $('btn-kh-open-out').classList.toggle('hidden', !lastOutput || running || (lastJobState.kind !== 'kaihen-patch' && lastJobState.kind !== 'kaihen-stock'));
 
   const pill = $('pill-job');
   pill.className = 'pill';
@@ -150,10 +157,10 @@ function renderJobState(st) {
   else if (lastJobState.status === 'error') { pill.textContent = t('pillErr'); pill.classList.add('err'); }
   else { pill.textContent = t('pillReady'); }
 
-  if (prevStatus === 'running' && lastJobState.status === 'done' && lastJobState.kind === 'kaihen-patch' && lastOutput) {
+  if (prevStatus === 'running' && lastJobState.status === 'done' && (lastJobState.kind === 'kaihen-patch' || lastJobState.kind === 'kaihen-stock') && lastOutput) {
     $('kh-launch-dir').value = lastOutput;
     inspectKaihenLaunchDir();
-    toast(t('toastKhPatchDone'));
+    toast(t(lastJobState.kind === 'kaihen-stock' ? 'toastKhStockDone' : 'toastKhPatchDone'));
   }
 }
 
@@ -251,9 +258,16 @@ function renderEnv(env) {
   populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
   populateIpSelect($('kh-ip'), env.lanIps || []);
 
-  if (!$('kh-launch-dir').value.trim() && env.defaultPatchedKaihen && env.defaultPatchedKaihen.valid) {
-    $('kh-launch-dir').value = env.defaultPatchedKaihen.path;
-    renderKaihenDirBadge(env.defaultPatchedKaihen);
+  if (!$('kh-launch-dir').value.trim()) {
+    const preferredKh = (env.defaultPatchedKaihen && env.defaultPatchedKaihen.valid && env.defaultPatchedKaihen.metaMerge)
+      ? env.defaultPatchedKaihen
+      : ((env.defaultStockKaihen && env.defaultStockKaihen.valid)
+        ? env.defaultStockKaihen
+        : (env.defaultPatchedKaihen && env.defaultPatchedKaihen.valid ? env.defaultPatchedKaihen : null));
+    if (preferredKh) {
+      $('kh-launch-dir').value = preferredKh.path;
+      renderKaihenDirBadge(preferredKh);
+    }
   }
 }
 
@@ -389,6 +403,19 @@ $('btn-browse-kh-launch').addEventListener('click', async () => {
 });
 
 $('kh-launch-dir').addEventListener('change', inspectKaihenLaunchDir);
+
+$('btn-kh-download-stock').addEventListener('click', async () => {
+  try {
+    logs = [];
+    lastOutput = null;
+    renderLogs();
+    await api('/api/kaihen/download-stock', {
+      method: 'POST',
+      body: JSON.stringify({outDir: $('kh-out-dir').value.trim() || null})
+    });
+    toast(t('toastKhStockStarted'));
+  } catch (e) { toast(e.message, true); }
+});
 
 $('btn-kh-patch').addEventListener('click', async () => {
   try {

@@ -1,0 +1,330 @@
+diff --git a/hen/source/layeredfs_controller.cpp b/hen/source/layeredfs_controller.cpp
+index e37c141..7a68ed5 100644
+--- a/hen/source/layeredfs_controller.cpp
++++ b/hen/source/layeredfs_controller.cpp
+@@ -397,10 +397,10 @@ void LayeredFsController::writeStatusFile() const {
+         // Where the last game's mods were looked for, so that a misnamed
+         // folder shows here.
+         if (!last_folder_id_) {
+-            length = std::snprintf(text, sizeof(text), "LayeredFS: on\n");
++            length = std::snprintf(text, sizeof(text), "LayeredFS: on\nMetaMerge: on | DirectRomfs: on\n");
+         } else {
+             length = std::snprintf(text, sizeof(text),
+-                "LayeredFS: on\nLast game: mods read from "
++                "LayeredFS: on\nMetaMerge: on | DirectRomfs: on\nLast game: mods read from "
+                 "sdmc:/kaihen/contents/%016lx/ (%u loose RomFS files%s)\n",
+                 last_folder_id_, static_cast<unsigned>(last_loose_files_),
+                 last_has_image_ ? ", romfs.bin" : "");
+diff --git a/hen/source/layeredfs_install_plan.hpp b/hen/source/layeredfs_install_plan.hpp
+index d61f9ee..376259c 100644
+--- a/hen/source/layeredfs_install_plan.hpp
++++ b/hen/source/layeredfs_install_plan.hpp
+@@ -92,6 +92,8 @@ class LayeredFsInstallation {
+         u64 program_id, LayeredFsLooseCatalog* catalog);
+     /// True when the title has a RomFS image (romfs.bin) on SD.
+     bool hasRomfsImage(u64 program_id);
++    /// True when the title replaces ExeFS main (full-game replacement).
++    bool hasExefsReplacement(u64 program_id);
+     /// Opens the title's RomFS image for reading. FS's path-not-found result
+     /// when it has none.
+     Result openRomfsImage(u64 program_id, FsFile* file, s64* size);
+diff --git a/hen/source/layeredfs_snapshot.cpp b/hen/source/layeredfs_snapshot.cpp
+index 34fd646..723a515 100644
+--- a/hen/source/layeredfs_snapshot.cpp
++++ b/hen/source/layeredfs_snapshot.cpp
+@@ -360,6 +360,39 @@ Result buildLayeredFsSnapshot(LayeredFsInstallation& installation,
+     if (R_SUCCEEDED(result) &&
+         !formatLayeredFsRomfsRoot(program_id, sources.romfs_root))
+         result = InvalidInput;
++    // Direct whole-image romfs.bin fast path for full-game replacement
++    // (exefs/main or exefs.nsp + romfs.bin, no loose romfs/ files):
++    // publishes 1 range [0..image_size) in <1ms using ~200 B FS RAM, avoiding
++    // the ~10k-file / 6 MiB / 10s composer limit on huge games!
++    if (R_SUCCEEDED(result) && catalog.count() == 0 &&
++        installation.hasRomfsImage(program_id) &&
++        installation.hasExefsReplacement(program_id)) {
++        FsFile image_file = {};
++        s64 image_size = 0;
++        if (formatLayeredFsRomfsImagePath(program_id, sources.image_path) &&
++            R_SUCCEEDED(installation.openRomfsImage(program_id, &image_file,
++                                                    &image_size))) {
++            fsFileClose(&image_file);
++            if (image_size >= 0x50) {
++                const u64 full_size = static_cast<u64>(image_size);
++                const u64 virtual_size = std::max(full_size, prepared.original_size);
++                LayeredFs::OverlayRangeSpec full_range = {};
++                full_range.offset = 0;
++                full_range.size = full_size;
++                full_range.file_offset = 0;
++                full_range.directory = sources.image_path;
++                full_range.name = nullptr;
++                if (R_SUCCEEDED(packView(installation, prepared, virtual_size,
++                                         &full_range, 1, fs_data_address,
++                                         *snapshot))) {
++                    snapshot->input_count = 1;
++                    snapshot->mount.program_id = snapshot->program_id;
++                    *output = snapshot;
++                    return 0;
++                }
++            }
++        }
++    }
+     if (R_SUCCEEDED(result))
+         result = listRomfsImage(installation, program_id, image,
+                                 sources.image_path);
+diff --git a/hen/source/layeredfs_views.cpp b/hen/source/layeredfs_views.cpp
+index 8c184bd..15680a6 100644
+--- a/hen/source/layeredfs_views.cpp
++++ b/hen/source/layeredfs_views.cpp
+@@ -3,6 +3,7 @@
+ // caching view metadata on SD, and publishing and retiring views in the FS
+ // resident. layeredfs_install_plan.cpp installs the resident itself.
+ #include "layeredfs_install_plan.hpp"
++#include <cstdio>
+ 
+ #include "layeredfs_heap_channel.hpp"
+ #include "layeredfs_heap_layout.hpp"
+@@ -61,6 +62,19 @@ bool LayeredFsInstallation::hasRomfsImage(u64 program_id) {
+            type == FsDirEntryType_File;
+ }
+ 
++bool LayeredFsInstallation::hasExefsReplacement(u64 program_id) {
++    if (!forwarding_active_ || !serviceIsActive(&sd_.s)) return false;
++    const u64 folder_id = LayeredFs::contentsFolderId(program_id);
++    if (!folder_id) return false;
++    char path[LayeredFs::SdTreePathCapacity] = {};
++    FsDirEntryType type = FsDirEntryType_Dir;
++    std::snprintf(path, sizeof(path), "/kaihen/contents/%016lx/exefs/main", folder_id);
++    if (R_SUCCEEDED(fsFsGetEntryType(&sd_, path, &type)) && type == FsDirEntryType_File)
++        return true;
++    std::snprintf(path, sizeof(path), "/kaihen/contents/%016lx/exefs.nsp", folder_id);
++    return R_SUCCEEDED(fsFsGetEntryType(&sd_, path, &type)) && type == FsDirEntryType_File;
++}
++
+ Result LayeredFsInstallation::openRomfsImage(u64 program_id, FsFile* file,
+                                              s64* size) {
+     char path[LayeredFs::SdTreePathCapacity] = {};
+diff --git a/layeredfs/codefs_runtime.cpp b/layeredfs/codefs_runtime.cpp
+index 59e9228..c3ea7a4 100644
+--- a/layeredfs/codefs_runtime.cpp
++++ b/layeredfs/codefs_runtime.cpp
+@@ -1,12 +1,14 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "codefs_bindings.hpp"
+ #include "codefs_directory_view.hpp"
++#include "codefs_virtual_file.hpp"
+ #include "program_id.hpp"
+ 
+ #include <stdint.h>
+ 
+ extern "C" {
+ extern void* layeredfsSdFilesystem __attribute__((visibility("hidden")));
++extern uintptr_t layeredfsFsBlockManager __attribute__((visibility("hidden")));
+ extern LayeredFs::CodeFsBindingTable* layeredfsCodeFsBindings
+     __attribute__((visibility("hidden")));
+ // FS functions, from HEN's profile of the FS image (codefs_entry.S).
+@@ -112,6 +114,183 @@ CodeFsDirectoryMethods directoryMethods() {
+     };
+ }
+ 
++
++constexpr uint64_t MetaStateAllocationSize = 0x1000;
++constexpr uint32_t MetaInvalidFileResult = 0xd401;
++constexpr uint32_t MetaMaxSystemResource = 0x40000000u;
++constexpr uint32_t MetaMaxMainThreadStack = 0x10000000u;
++
++struct MetaNpdmState {
++    void* file;
++    FsBlockMethods blocks;
++    int64_t file_size;
++    uint8_t header[0x20];
++    bool retained;
++};
++
++static_assert(sizeof(MetaNpdmState) <= MetaStateAllocationSize);
++
++uint32_t loadLe32(const uint8_t* bytes) {
++    return static_cast<uint32_t>(bytes[0]) |
++           (static_cast<uint32_t>(bytes[1]) << 8) |
++           (static_cast<uint32_t>(bytes[2]) << 16) |
++           (static_cast<uint32_t>(bytes[3]) << 24);
++}
++
++void storeLe32(uint8_t* bytes, uint32_t value) {
++    bytes[0] = static_cast<uint8_t>(value & 0xffu);
++    bytes[1] = static_cast<uint8_t>((value >> 8) & 0xffu);
++    bytes[2] = static_cast<uint8_t>((value >> 16) & 0xffu);
++    bytes[3] = static_cast<uint8_t>((value >> 24) & 0xffu);
++}
++
++bool sameNameAsciiCi(const char* first, const char* second) {
++    if (!first || !second) return false;
++    for (size_t index = 0; index < CodeFsNameCapacity; index++) {
++        char a = first[index];
++        char b = second[index];
++        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + ('a' - 'A'));
++        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + ('a' - 'A'));
++        if (a != b) return false;
++        if (a == '\0') return true;
++    }
++    return false;
++}
++
++bool hasLooseMeta(const CodeFsMountWorkspace& workspace) {
++    for (size_t index = 0; index < workspace.loose_count; index++) {
++        if (sameNameAsciiCi(workspace.loose_files[index].name, "meta.bin"))
++            return true;
++    }
++    return false;
++}
++
++uint32_t readMergedMeta(void* view, uint64_t* count, int64_t offset,
++                        const CodeFsFileBuffer* buffer, int64_t size,
++                        uint32_t option) {
++    auto* state = static_cast<MetaNpdmState*>(view);
++    if (!count || !buffer || !buffer->data || offset < 0 || size < 0 ||
++        static_cast<uint64_t>(size) > buffer->capacity || option)
++        return MetaInvalidFileResult;
++    const uint32_t result = nativeCodeFsFileMethods().read(
++        state->file, count, offset, buffer, size, option);
++    if (!result && *count > 0 &&
++        static_cast<uint64_t>(offset) < sizeof(state->header)) {
++        const uint64_t start = static_cast<uint64_t>(offset);
++        uint64_t avail = sizeof(state->header) - start;
++        if (*count < avail) avail = *count;
++        auto* dst = static_cast<uint8_t*>(buffer->data);
++        for (uint64_t i = 0; i < avail; i++)
++            dst[i] = state->header[start + i];
++    }
++    return result;
++}
++
++uint32_t sizeMergedMeta(void* view, int64_t* size) {
++    const auto* state = static_cast<const MetaNpdmState*>(view);
++    if (!size) return MetaInvalidFileResult;
++    *size = state->file_size;
++    return 0;
++}
++
++void destroyMergedMeta(void* pointer) {
++    auto* state = static_cast<MetaNpdmState*>(pointer);
++    const FsBlockMethods blocks = state->blocks;
++    void* file = state->file;
++    const bool retained = state->retained;
++    if (retained) nativeCodeFsFileMethods().release(file);
++    blocks.release(blocks.manager, state, MetaStateAllocationSize);
++}
++
++void tryMergeMetaNpdm(void* native_file,
++                      const CodeFsMountWorkspace* workspace) {
++    if (!native_file || !workspace || !layeredfsSdFilesystem ||
++        !layeredfsFsBlockManager || !layeredfsCodeFsBindings ||
++        !hasLooseMeta(*workspace))
++        return;
++
++    char meta_path[CodeFsModPathCapacity + 16];
++    size_t used = 0;
++    for (; used < CodeFsModPathCapacity - 1 &&
++           workspace->loose_path[used]; used++) {
++        meta_path[used] = workspace->loose_path[used];
++    }
++    if (!used || used >= CodeFsModPathCapacity - 1) return;
++    constexpr char MetaSuffix[] = "/meta.bin";
++    for (size_t i = 0; i < sizeof(MetaSuffix); i++)
++        meta_path[used + i] = MetaSuffix[i];
++
++    const CodeFsFileMethods methods = nativeCodeFsFileMethods();
++    if (!methods.open || !methods.read || !methods.get_size || !methods.release)
++        return;
++
++    void* meta_file = nullptr;
++    CodeFsFileOutput meta_out = {&meta_file};
++    if (methods.open(layeredfsSdFilesystem, &meta_out, meta_path, 1) ||
++        !meta_file)
++        return;
++
++    int64_t meta_size = 0;
++    uint8_t target_meta[0x20];
++    const bool meta_ok = !methods.get_size(meta_file, &meta_size) &&
++        meta_size >= 0x80 &&
++        readNativeFile(meta_file, 0, target_meta, sizeof(target_meta));
++    methods.release(meta_file);
++    if (!meta_ok ||
++        target_meta[0] != 'M' || target_meta[1] != 'E' ||
++        target_meta[2] != 'T' || target_meta[3] != 'A')
++        return;
++
++    int64_t npdm_size = 0;
++    uint8_t merged_header[0x20];
++    if (methods.get_size(native_file, &npdm_size) || npdm_size < 0x80 ||
++        !readNativeFile(native_file, 0, merged_header, sizeof(merged_header)) ||
++        merged_header[0] != 'M' || merged_header[1] != 'E' ||
++        merged_header[2] != 'T' || merged_header[3] != 'A')
++        return;
++
++    const uint32_t host_sys = loadLe32(merged_header + 0x14);
++    const uint32_t target_sys = loadLe32(target_meta + 0x14);
++    const uint32_t host_stk = loadLe32(merged_header + 0x1C);
++    const uint32_t target_stk = loadLe32(target_meta + 0x1C);
++
++    bool changed = false;
++    if (target_sys > host_sys && target_sys <= MetaMaxSystemResource &&
++        (target_sys & 0x1FFFFFu) == 0) {
++        storeLe32(merged_header + 0x14, target_sys);
++        changed = true;
++    }
++    if (target_stk > host_stk && target_stk <= MetaMaxMainThreadStack &&
++        (target_stk & 0xFFFu) == 0) {
++        storeLe32(merged_header + 0x1C, target_stk);
++        changed = true;
++    }
++    if (!changed) return;
++
++    const FsBlockMethods blocks = fsBlockMethods();
++    void* memory = nullptr;
++    if (blocks.allocate(blocks.manager, &memory, MetaStateAllocationSize) ||
++        !memory)
++        return;
++
++    auto* state = static_cast<MetaNpdmState*>(memory);
++    state->file = native_file;
++    state->blocks = blocks;
++    state->file_size = npdm_size;
++    for (size_t i = 0; i < sizeof(state->header); i++)
++        state->header[i] = merged_header[i];
++    state->retained = true;
++
++    CodeFsVirtualFileOps ops = {};
++    ops.read = readMergedMeta;
++    ops.get_size = sizeMergedMeta;
++    ops.destroy = destroyMergedMeta;
++    if (!bindVirtualFile(native_file, state, ops)) {
++        state->retained = false;
++        destroyMergedMeta(state);
++    }
++}
++
+ } // namespace
+ } // namespace LayeredFs
+ 
+@@ -192,12 +371,18 @@ extern "C" uint32_t layeredfsOpenCodeFsFile(
+         __atomic_store_n(&slot->open_lock, 0, __ATOMIC_RELEASE);
+     }
+     if (selected) {
++        if (output && output->value && *output->value)
++            layeredfsTryPatchCodeFsFile(*output->value, lease.workspace);
+         releaseCodeFsBinding(&lease);
+         return 0;
+     }
+     result = methods.open(filesystem, output, path, mode);
+-    if (!result && output && output->value && *output->value)
+-        layeredfsTryPatchCodeFsFile(*output->value, lease.workspace);
++    if (!result && output && output->value && *output->value) {
++        if (sameName(codeFsRootName(path), "main.npdm"))
++            tryMergeMetaNpdm(*output->value, lease.workspace);
++        else
++            layeredfsTryPatchCodeFsFile(*output->value, lease.workspace);
++    }
+     releaseCodeFsBinding(&lease);
+     return result;
+ }

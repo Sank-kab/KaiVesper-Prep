@@ -65,8 +65,10 @@ function readNsoSegment(d, segIdx) {
   const csize = d.readUInt32LE(0x60 + segIdx * 4);
   let data;
   if (flags & (1 << segIdx)) {
-    if (flags & 0xc0) data = decodeZbic(d.subarray(foff, foff + csize), usize);
-    else data = decompressLz4Block(d.subarray(foff, foff + csize), usize);
+    const rawSeg = d.subarray(foff, foff + csize);
+    const isZstd = Boolean((flags & 0x80) || ((flags & 0x40) && rawSeg.length >= 4 && rawSeg.readUInt32LE(0) === 0xfd2fb528));
+    if (isZstd) data = decodeZbic(rawSeg, usize);
+    else data = decompressLz4Block(rawSeg, usize);
   } else {
     data = d.subarray(foff, foff + usize);
   }
@@ -351,6 +353,102 @@ function detectAutoSdkPatches(exefsDir) {
 
 function detectTempStoragePatch(exefsDir) {
   return detectAutoSdkPatches(exefsDir);
+}
+
+/* Pre-bakes an IPS32 patch directly into an uncompressed NSO0 file on disk (flags &= ~0xBF).
+ * Works natively on BOTH stock kaiHEN 20261128.1+ (which skips ZBIC IPS patching on loose exefs/)
+ * AND patched kaiHEN 20261117.1 (NS2LFS02)! Returns true if the NSO was modified. */
+function bakeIps32IntoNso(nsoPath, ips32Bytes) {
+  if (!nsoPath || !fs.existsSync(nsoPath) || !ips32Bytes || ips32Bytes.length < 9) return false;
+  if (ips32Bytes.toString('ascii', 0, 5) !== 'IPS32') return false;
+  const d = fs.readFileSync(nsoPath);
+  if (d.length < 0x100 || d.toString('ascii', 0, 4) !== 'NSO0') return false;
+
+  const segs = [readNsoSegment(d, 0), readNsoSegment(d, 1), readNsoSegment(d, 2)].map(s => ({
+    vaddr: s.vaddr,
+    usize: s.usize,
+    data: Buffer.from(s.data)
+  }));
+
+  let pos = 5;
+  let anyDiff = false;
+  while (pos + 4 <= ips32Bytes.length) {
+    if (ips32Bytes.toString('ascii', pos, pos + 4) === 'EEOF') break;
+    const offset = ips32Bytes.readUInt32BE(pos); pos += 4;
+    if (pos + 2 > ips32Bytes.length) return false;
+    const len = ips32Bytes.readUInt16BE(pos); pos += 2;
+    if (len === 0) {
+      if (pos + 3 > ips32Bytes.length) return false;
+      const rleLen = ips32Bytes.readUInt16BE(pos);
+      const val = ips32Bytes[pos + 2];
+      pos += 3;
+      if (offset < 0x100) continue;
+      const va = offset - 0x100;
+      for (const s of segs) {
+        if (va >= s.vaddr && va + rleLen <= s.vaddr + s.data.length) {
+          const rel = va - s.vaddr;
+          for (let i = 0; i < rleLen; i++) {
+            if (s.data[rel + i] !== val) { s.data[rel + i] = val; anyDiff = true; }
+          }
+          break;
+        }
+      }
+    } else {
+      if (pos + len > ips32Bytes.length) return false;
+      const payload = ips32Bytes.subarray(pos, pos + len);
+      pos += len;
+      if (offset < 0x100) continue;
+      const va = offset - 0x100;
+      for (const s of segs) {
+        if (va >= s.vaddr && va + len <= s.vaddr + s.data.length) {
+          const rel = va - s.vaddr;
+          if (!s.data.subarray(rel, rel + len).equals(payload)) {
+            payload.copy(s.data, rel);
+            anyDiff = true;
+          }
+          break;
+        }
+      }
+    }
+  }
+  if (!anyDiff) return false;
+
+  const hdr = Buffer.from(d.subarray(0, 0x100));
+  const origFlags = hdr.readUInt32LE(0x0c);
+  // Clear compression (bits 0..2, 6, 7) and hash check flags (bits 3..5) -> clean uncompressed NSO0
+  hdr.writeUInt32LE((origFlags & ~0xbf) >>> 0, 0x0c);
+
+  const nameOff = hdr.readUInt32LE(0x1c);
+  const nameSize = hdr.readUInt32LE(0x2c);
+  const nameBuf = (nameSize > 0 && nameOff >= 0x100 && nameOff + nameSize <= d.length)
+    ? d.subarray(nameOff, nameOff + nameSize)
+    : Buffer.alloc(0);
+
+  const align16 = v => (v + 15) & ~15;
+  const parts = [hdr];
+  let cursor = 0x100;
+  for (let i = 0; i < 3; i++) {
+    const aligned = align16(cursor);
+    if (aligned > cursor) parts.push(Buffer.alloc(aligned - cursor));
+    cursor = aligned;
+    hdr.writeUInt32LE(cursor >>> 0, 0x10 + i * 0x10);       // file_offset
+    hdr.writeUInt32LE(segs[i].data.length >>> 0, 0x18 + i * 0x10); // size
+    hdr.writeUInt32LE(segs[i].data.length >>> 0, 0x60 + i * 4);    // packed_size = size
+    parts.push(segs[i].data);
+    cursor += segs[i].data.length;
+  }
+  if (nameBuf.length > 0) {
+    hdr.writeUInt32LE(cursor >>> 0, 0x1c);
+    parts.push(nameBuf);
+  } else {
+    hdr.writeUInt32LE(0, 0x1c);
+  }
+
+  const outBuf = Buffer.concat(parts);
+  const tmpOut = nsoPath + '.kvtmp';
+  fs.writeFileSync(tmpOut, outBuf);
+  fs.renameSync(tmpOut, nsoPath);
+  return true;
 }
 
 function copyFileStream(src, dst, label = null) {
@@ -851,7 +949,8 @@ function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch
         const patchDir = path.join(finalOut, 'exefs_patches');
         fs.mkdirSync(patchDir, {recursive: true});
         fs.writeFileSync(path.join(patchDir, patch.buildId + '.ips32'), patch.bytes);
-        console.log(`      [AUTO-PATCH] Applied ${patch.applied.join(' + ')}: exefs_patches/${patch.buildId}.ips32`);
+        const baked = bakeIps32IntoNso(path.join(exefsOut, 'sdk'), patch.bytes);
+        console.log(`      [AUTO-PATCH] Applied ${patch.applied.join(' + ')}: exefs_patches/${patch.buildId}.ips32${baked ? ' + pre-baked into exefs/sdk (kaiHEN 20261128+ compatible!)' : ''}`);
       } else {
         console.log('      No SDK auto-patches needed (FinishStartupLogo present, no MountTemporaryStorage).');
       }
@@ -1016,7 +1115,8 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
             const patchDir = path.join(finalOut, 'exefs_patches');
             fs.mkdirSync(patchDir, {recursive: true});
             fs.writeFileSync(path.join(patchDir, patch.buildId + '.ips32'), patch.bytes);
-            console.log(`      [AUTO-PATCH] Applied ${patch.applied.join(' + ')}: exefs_patches/${patch.buildId}.ips32`);
+            const baked = bakeIps32IntoNso(path.join(finalOut, 'exefs', 'sdk'), patch.bytes);
+            console.log(`      [AUTO-PATCH] Applied ${patch.applied.join(' + ')}: exefs_patches/${patch.buildId}.ips32${baked ? ' + pre-baked into exefs/sdk' : ''}`);
           }
         } catch (e) {
           console.log('      [WARN] Skipped SDK auto-patch check: ' + e.message);
@@ -1154,8 +1254,14 @@ function patchExistingMtpGames({mtpPath}) {
             pushMtpFile(storagePath, `${item.relPath}/exefs_patches`, outFile);
             console.log(`[PATCHED] ${item.label}: uploaded exefs_patches/${patch.buildId}.ips32 (${patch.applied.join(' + ')})`);
             changed = true;
-          } else {
-            console.log(`[OK]      ${item.label}: SDK patch already up to date (${patch.applied.join(' + ')})`);
+          }
+          const sdkPath = path.join(exefsDir, 'sdk');
+          if (bakeIps32IntoNso(sdkPath, patch.bytes)) {
+            pushMtpFile(storagePath, `${item.relPath}/exefs`, sdkPath);
+            console.log(`[BAKED]   ${item.label}: uploaded pre-patched exefs/sdk (kaiHEN 20261128+ compatible!)`);
+            changed = true;
+          } else if (!changed) {
+            console.log(`[OK]      ${item.label}: SDK patch already baked & up to date (${patch.applied.join(' + ')})`);
           }
         } else {
           console.log(`[OK]      ${item.label}: no SDK IPS patch needed`);
@@ -1302,6 +1408,39 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
     baseRoot = `${letter}:\\ns2jb-modloader`;
     if (!fs.existsSync(baseRoot)) fail(`Folder not found on MicroSD: ${baseRoot}`);
     collectModloaderTargets(baseRoot, targets);
+
+    // Also include currently ACTIVE games staged in /kaihen/contents/<TID>/ by KaiVesper v0.4.0+!
+    const vesperDir = `${letter}:\\vesper`;
+    const khContentsDir = `${letter}:\\kaihen\\contents`;
+    if (fs.existsSync(vesperDir) && fs.existsSync(khContentsDir)) {
+      for (const ent of fs.readdirSync(vesperDir, {withFileTypes: true})) {
+        const m = ent.isFile() && ent.name.match(/^kaihen_lfs_([0-9a-fA-F]{16})\.cfg$/);
+        if (!m) continue;
+        const tid = m[1].toLowerCase();
+        const stagedExefs = path.join(khContentsDir, tid, 'exefs');
+        if (!fs.existsSync(stagedExefs) || !fs.statSync(stagedExefs).isDirectory()) continue;
+        try {
+          const cfgText = fs.readFileSync(path.join(vesperDir, ent.name), 'utf8');
+          const srcM = cfgText.match(/^src_dir=(.+)$/m);
+          const nameM = cfgText.match(/^name=(.+)$/m);
+          if (!srcM) continue;
+          const relSrc = srcM[1].trim().replace(/^sdmc:\//i, '').replace(/\//g, '\\');
+          const profileDir = path.join(`${letter}:\\`, relSrc);
+          const existing = targets.find(t => path.resolve(t.dir).toLowerCase() === path.resolve(profileDir).toLowerCase());
+          if (existing) {
+            existing.exefsDir = stagedExefs;
+            existing.label = `${existing.label} [ACTIVE in kaihen/contents]`;
+          } else {
+            targets.push({
+              label: `${nameM ? nameM[1].trim() : tid} [ACTIVE in kaihen/contents]`,
+              dir: profileDir,
+              exefsDir: stagedExefs,
+              gen: tid.startsWith('01') ? 'sw1' : 'sw2'
+            });
+          }
+        } catch {}
+      }
+    }
   }
 
   if (!targets.length) {
@@ -1339,8 +1478,12 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
           fs.writeFileSync(outFile, patch.bytes);
           console.log(`[PATCHED] ${item.label}: exefs_patches/${patch.buildId}.ips32 (${patch.applied.join(' + ')})`);
           changed = true;
-        } else {
-          console.log(`[OK]      ${item.label}: SDK patch already up to date (${patch.applied.join(' + ')})`);
+        }
+        if (bakeIps32IntoNso(path.join(exefsDir, 'sdk'), patch.bytes)) {
+          console.log(`[BAKED]   ${item.label}: pre-patched exefs/sdk (kaiHEN 20261128+ compatible!)`);
+          changed = true;
+        } else if (!changed) {
+          console.log(`[OK]      ${item.label}: SDK patch already baked & up to date (${patch.applied.join(' + ')})`);
         }
       } else {
         console.log(`[OK]      ${item.label}: no SDK IPS patch needed`);
@@ -1550,4 +1693,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = {resolveWindowsNup, nupEnv, prepareNup, prepareSw1, patchExistingSdGames, updateKaivesperNro, backupVesperSaves, inspectSw1Folder, detectAutoSdkPatches, VENV_DIR, DEFAULT_OUT_BASE};
+module.exports = {resolveWindowsNup, nupEnv, prepareNup, prepareSw1, patchExistingSdGames, updateKaivesperNro, backupVesperSaves, inspectSw1Folder, detectAutoSdkPatches, bakeIps32IntoNso, VENV_DIR, DEFAULT_OUT_BASE};

@@ -6,16 +6,15 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const {spawn, execFile} = require('node:child_process');
 
-const KAIHEN_TAG = '20261117.1';
+const KAIHEN_TAG = '20261128.1';
+const KAIHEN_LATEST_FALLBACK_TAG = '20261128.1';
 const KAIHEN_RELEASE_ZIP_URL = `https://github.com/ouncebrew/kaihen/releases/download/${KAIHEN_TAG}/kaiHEN-${KAIHEN_TAG}.zip`;
 const KAIHEN_SRC_ZIP_URL = `https://github.com/ouncebrew/kaihen/archive/refs/tags/${KAIHEN_TAG}.zip`;
 const DEVKIT_SRC_ZIP_URL = 'https://github.com/ouncebrew/ounce-devkit/archive/refs/heads/main.zip';
 const NS2JB_ZIP_URL = 'https://gitlab.com/kurumuz/ns2jb/-/archive/main/ns2jb-main.zip';
-const PATCH_BASE_URL = 'https://raw.githubusercontent.com/nicholasyoannou/switch2-modbridge/main/kaihen/patches';
+const BUNDLED_PATCH_DIR = path.join(__dirname, 'patches');
 const PATCH_FILES = [
-  '0001-Add-ns2jb-helper-commands-to-ro-dmnt-and-an-FS-proce.patch',
-  '0002-ro-dmnt-accept-ns2jb-modloader-s-helper-requests-and.patch',
-  '0003-ro-dmnt-map-code-source-must-be-heap-type-5-as-in-th.patch',
+  'kaivesper-20261128.1-meta-merge.patch',
 ];
 
 const BASE_DATA_DIR = path.join(os.homedir(), '.kaivesper-prep');
@@ -171,18 +170,55 @@ function sha256File(filePath) {
 }
 
 function inspectKaihenDir(dirPath) {
-  if (!dirPath || !fs.existsSync(dirPath)) return {valid: false, patched: false, path: dirPath || null};
-  const hasRo = fs.existsSync(path.join(dirPath, 'ro', 'main'));
+  if (!dirPath || !fs.existsSync(dirPath)) return {valid: false, patched: false, nativeLfs: false, layout: null, path: dirPath || null};
   const hasBoot = fs.existsSync(path.join(dirPath, 'bootstrap.bin'));
+  const hasRoFlat = fs.existsSync(path.join(dirPath, 'ro', 'main'));
+  const hasRoSd = fs.existsSync(path.join(dirPath, 'sdcard', 'kaihen', 'bin', 'ro', 'main'));
   const hasHenFlat = fs.existsSync(path.join(dirPath, 'hen', 'main'));
   const hasHenSd = fs.existsSync(path.join(dirPath, 'sdcard', 'kaihen', 'bin', 'hen', 'main'));
-  const valid = hasRo && hasBoot && (hasHenFlat || hasHenSd);
+  const hasSystemJson = fs.existsSync(path.join(dirPath, 'sdcard', 'kaihen', 'system.json'));
+
+  const isSdLayout = hasBoot && hasRoSd && hasHenSd;
+  const isLegacyLayout = hasBoot && hasRoFlat && (hasHenFlat || hasHenSd);
+  const valid = isSdLayout || isLegacyLayout;
+  const layout = isSdLayout ? 'sdcard' : (isLegacyLayout ? 'legacy' : null);
+
   let meta = null;
   const metaPath = path.join(dirPath, '.kaivesper-patched.json');
   if (fs.existsSync(metaPath)) {
     try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch {}
   }
-  return {valid, patched: !!meta, meta, path: path.resolve(dirPath)};
+  let stockMeta = null;
+  const stockPath = path.join(dirPath, '.kaivesper-stock.json');
+  if (fs.existsSync(stockPath)) {
+    try { stockMeta = JSON.parse(fs.readFileSync(stockPath, 'utf8')); } catch {}
+  }
+  const nativeLfs = Boolean(isSdLayout && (hasSystemJson || (stockMeta && stockMeta.nativeLfs) || (meta && meta.nativeLfs)));
+  const metaMerge = Boolean(meta && meta.metaMerge);
+  return {
+    valid,
+    patched: !!meta,
+    nativeLfs,
+    metaMerge,
+    layout,
+    tag: (meta && meta.kaihenVersion) || (stockMeta && stockMeta.tag) || null,
+    meta,
+    path: path.resolve(dirPath)
+  };
+}
+
+function findLatestStockKaihenDir() {
+  if (!fs.existsSync(BASE_DATA_DIR)) return null;
+  const dirs = fs.readdirSync(BASE_DATA_DIR, {withFileTypes: true})
+    .filter(e => e.isDirectory() && /^kaiHEN-.+-stock$/i.test(e.name))
+    .map(e => path.join(BASE_DATA_DIR, e.name))
+    .sort()
+    .reverse();
+  for (const d of dirs) {
+    const info = inspectKaihenDir(d);
+    if (info.valid) return info;
+  }
+  return null;
 }
 
 function listLanIps() {
@@ -219,11 +255,24 @@ function findNs2jbDir(customDir) {
   return null;
 }
 
-async function ensureNs2jb(customDir, onLog = msg => console.log(msg)) {
-  const existing = findNs2jbDir(customDir);
-  if (existing) return existing;
+function ns2jbSupportsSdcardLayout(dir) {
+  try {
+    const henSrc = fs.readFileSync(path.join(dir, 'hen.cjs'), 'utf8');
+    return henSrc.includes('kaihen/bin/ro/main') || henSrc.includes('sdcard/kaihen/bin/ro/main');
+  } catch {
+    return false;
+  }
+}
 
-  onLog(`Downloading ns2jb (hen.cjs) from ${NS2JB_ZIP_URL}...`);
+async function ensureNs2jb(customDir, onLog = msg => console.log(msg), opts = {}) {
+  const existing = findNs2jbDir(customDir);
+  const needsUpdate = Boolean(existing && (opts.forceUpdate || (opts.requireNewLayout && !ns2jbSupportsSdcardLayout(existing))));
+  if (existing && !needsUpdate) return existing;
+  if (needsUpdate) {
+    onLog('Cached ns2jb is older than kaiHEN 20261127.1+ (sdcard/ layout) — updating ns2jb automatically...');
+  }
+
+  onLog(`Downloading latest ns2jb (hen.cjs) from ${NS2JB_ZIP_URL}...`);
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-ns2jb-'));
   try {
     const zipPath = path.join(tmpRoot, 'ns2jb.zip');
@@ -249,6 +298,7 @@ async function patchAndBuildKaihen(opts = {}) {
 
   log('========================================================');
   log(`  KaiVesper Prep — 1-Click Patched kaiHEN Builder (${KAIHEN_TAG})`);
+  log('  Built-in LayeredFS + meta.bin auto-merge + loose IPS');
   log('========================================================');
 
   log('[1/6] Checking Docker environment...');
@@ -281,8 +331,9 @@ async function patchAndBuildKaihen(opts = {}) {
     let stockRoot = null;
     if (opts.stockDir && String(opts.stockDir).trim()) {
       const candidate = path.resolve(String(opts.stockDir).trim());
-      if (!inspectKaihenDir(candidate).valid) {
-        throw new Error(`Selected stock kaiHEN folder is missing ro/main, hen/main, or bootstrap.bin:\n  ${candidate}`);
+      const info = inspectKaihenDir(candidate);
+      if (!info.valid || info.layout !== 'sdcard') {
+        throw new Error(`Selected stock kaiHEN folder is not a valid 20261128.1+ package (missing bootstrap.bin or sdcard/kaihen/bin/hen/main):\n  ${candidate}`);
       }
       stockRoot = candidate;
       log(`[3/6] Using local stock kaiHEN folder: ${stockRoot}`);
@@ -290,11 +341,11 @@ async function patchAndBuildKaihen(opts = {}) {
       log(`[3/6] Downloading official kaiHEN ${KAIHEN_TAG} release...`);
       const relZip = path.join(tmpRoot, `kaiHEN-${KAIHEN_TAG}.zip`);
       const sz = await downloadFile(KAIHEN_RELEASE_ZIP_URL, relZip);
-      log(`  Downloaded ${(sz / 1024).toFixed(1)} KB. Extracting...`);
+      log(`  Downloaded ${(sz / 1024 / 1024).toFixed(2)} MB. Extracting...`);
       const relExt = path.join(tmpRoot, 'release');
       await extractZip(relZip, relExt);
-      stockRoot = findDirContaining(relExt, ['ro/main', 'bootstrap.bin']);
-      if (!stockRoot) throw new Error('Official kaiHEN release archive layout not recognized (missing ro/main or bootstrap.bin)');
+      stockRoot = findDirContaining(relExt, ['bootstrap.bin', 'sdcard/kaihen/bin/hen/main']);
+      if (!stockRoot) throw new Error('Official kaiHEN release archive layout not recognized (missing bootstrap.bin or sdcard/kaihen/bin/hen/main)');
       log(`  Extracted stock release cleanly.`);
     }
 
@@ -307,13 +358,13 @@ async function patchAndBuildKaihen(opts = {}) {
       outDir = DEFAULT_PATCHED_DIR;
     }
 
-    log(`[4/6] Downloading kaiHEN ${KAIHEN_TAG} source + 3 ro:dmnt FS helper patches...`);
+    log(`[4/6] Downloading kaiHEN ${KAIHEN_TAG} source + staging KaiVesper meta.bin patch...`);
     const srcZip = path.join(tmpRoot, 'kaihen-src.zip');
     await downloadFile(KAIHEN_SRC_ZIP_URL, srcZip);
     const srcExt = path.join(tmpRoot, 'src-ext');
     await extractZip(srcZip, srcExt);
-    const srcDir = findDirContaining(srcExt, ['Makefile', 'ro', 'hen', 'bootstrap']);
-    if (!srcDir) throw new Error('kaiHEN source archive missing Makefile / ro / hen / bootstrap');
+    const srcDir = findDirContaining(srcExt, ['Makefile', 'layeredfs', 'hen', 'libkaihen']);
+    if (!srcDir) throw new Error('kaiHEN source archive missing Makefile / layeredfs / hen / libkaihen');
 
     const workDir = path.join(tmpRoot, 'work');
     const workSrc = path.join(workDir, 'src');
@@ -324,16 +375,16 @@ async function patchAndBuildKaihen(opts = {}) {
     fs.cpSync(srcDir, workSrc, {recursive: true});
 
     for (const pf of PATCH_FILES) {
-      const url = `${PATCH_BASE_URL}/${pf}`;
+      const srcPatch = path.join(BUNDLED_PATCH_DIR, pf);
+      if (!fs.existsSync(srcPatch)) throw new Error(`Missing bundled patch file: ${srcPatch}`);
       const dst = path.join(workPatches, pf);
-      const sz = await downloadFile(url, dst);
       // Normalize CRLF -> LF so Linux patch/git apply always applies cleanly
-      const text = fs.readFileSync(dst, 'utf8').replace(/\r\n/g, '\n');
+      const text = fs.readFileSync(srcPatch, 'utf8').replace(/\r\n/g, '\n');
       fs.writeFileSync(dst, text, 'utf8');
-      log(`  Patch downloaded: ${pf} (${sz} B)`);
+      log(`  Bundled patch staged: ${pf} (${Buffer.byteLength(text)} B)`);
     }
 
-    log('[5/6] Applying patches and compiling ro, hen & bootstrap inside Docker...');
+    log('[5/6] Applying patch and compiling Built-in LayeredFS + HEN inside Docker...');
     const buildScript = [
       'set -eu',
       'cd /work/src',
@@ -345,13 +396,12 @@ async function patchAndBuildKaihen(opts = {}) {
       '    patch -p1 --batch --forward < "$p"',
       '  fi',
       'done',
-      'echo "  -> Compiling kaiHEN (libkaihen, ro, hen, bootstrap)..."',
-      'make -j"$(nproc)"',
-      'cp ro/build/main /work/built/ro_main',
+      'echo "  -> Compiling libkaihen + LayeredFS resident + hen/build/main..."',
+      'make -C libkaihen -j"$(nproc)"',
+      'make -C hen -j"$(nproc)"',
       'cp hen/build/main /work/built/hen_main',
-      'cp bootstrap/build/bootstrap.bin /work/built/bootstrap.bin',
-      'chmod 644 /work/built/ro_main /work/built/hen_main /work/built/bootstrap.bin',
-      'echo "  -> Compilation succeeded!"',
+      'chmod 644 /work/built/hen_main',
+      'echo "  -> Compilation succeeded! Resident size: $(stat -c%s layeredfs/build/builtin-resident.bin) / 32768 B"',
     ].join('\n');
     fs.writeFileSync(path.join(workDir, 'build.sh'), buildScript + '\n', 'utf8');
 
@@ -365,59 +415,114 @@ async function patchAndBuildKaihen(opts = {}) {
     ]);
     await runStreaming(runCmd.bin, runCmd.args);
 
-    const builtRo = path.join(workBuilt, 'ro_main');
     const builtHen = path.join(workBuilt, 'hen_main');
-    const builtBoot = path.join(workBuilt, 'bootstrap.bin');
-    for (const f of [builtRo, builtHen, builtBoot]) {
-      if (!fs.existsSync(f) || fs.statSync(f).size < 1024) {
-        throw new Error(`Expected built binary missing or empty: ${f}`);
-      }
+    if (!fs.existsSync(builtHen) || fs.statSync(builtHen).size < 1024) {
+      throw new Error(`Expected built binary missing or empty: ${builtHen}`);
     }
 
-    log(`[6/6] Assembling patched kaiHEN release folder...`);
+    log(`[6/6] Assembling patched kaiHEN ${KAIHEN_TAG} release folder & checking ns2jb...`);
     if (path.resolve(outDir) !== path.resolve(stockRoot)) {
       fs.rmSync(outDir, {recursive: true, force: true});
       fs.mkdirSync(outDir, {recursive: true});
       fs.cpSync(stockRoot, outDir, {recursive: true, force: true});
     }
 
-    fs.mkdirSync(path.join(outDir, 'ro'), {recursive: true});
-    fs.copyFileSync(builtRo, path.join(outDir, 'ro', 'main'));
-    fs.copyFileSync(builtBoot, path.join(outDir, 'bootstrap.bin'));
-
-    let henTargetRel = 'hen/main';
+    const henTargetRel = 'sdcard/kaihen/bin/hen/main';
     const sdHen = path.join(outDir, 'sdcard', 'kaihen', 'bin', 'hen', 'main');
-    if (fs.existsSync(path.join(outDir, 'sdcard'))) {
-      fs.mkdirSync(path.dirname(sdHen), {recursive: true});
-      fs.copyFileSync(builtHen, sdHen);
-      henTargetRel = 'sdcard/kaihen/bin/hen/main';
-    }
-    if (fs.existsSync(path.join(outDir, 'hen')) || !fs.existsSync(path.join(outDir, 'sdcard'))) {
-      fs.mkdirSync(path.join(outDir, 'hen'), {recursive: true});
-      fs.copyFileSync(builtHen, path.join(outDir, 'hen', 'main'));
-    }
+    fs.mkdirSync(path.dirname(sdHen), {recursive: true});
+    fs.copyFileSync(builtHen, sdHen);
 
     const meta = {
       tool: 'KaiVesper Prep',
       kaihenVersion: KAIHEN_TAG,
+      nativeLfs: true,
+      metaMerge: true,
+      looseIps: true,
       patchedAt: new Date().toISOString(),
       patches: PATCH_FILES,
       sha256: {
-        'ro/main': sha256File(path.join(outDir, 'ro', 'main')),
-        [henTargetRel]: sha256File(path.join(outDir, henTargetRel)),
-        'bootstrap.bin': sha256File(path.join(outDir, 'bootstrap.bin')),
+        [henTargetRel]: sha256File(sdHen),
       }
     };
     fs.writeFileSync(path.join(outDir, '.kaivesper-patched.json'), JSON.stringify(meta, null, 2) + '\n', 'utf8');
 
+    await ensureNs2jb(null, log, {requireNewLayout: true});
+
     log('');
-    log('Patched binaries installed:');
-    log(`  ro/main       : ${fs.statSync(path.join(outDir, 'ro', 'main')).size} B (sha256 ${meta.sha256['ro/main'].slice(0, 12)}...)`);
-    log(`  ${henTargetRel.padEnd(13)} : ${fs.statSync(path.join(outDir, henTargetRel)).size} B (sha256 ${meta.sha256[henTargetRel].slice(0, 12)}...)`);
-    log(`  bootstrap.bin : ${fs.statSync(path.join(outDir, 'bootstrap.bin')).size} B (sha256 ${meta.sha256['bootstrap.bin'].slice(0, 12)}...)`);
+    log('Patched binary installed (stock ro/main, bootstrap.bin, OunceShell preserved):');
+    log(`  ${henTargetRel} : ${fs.statSync(sdHen).size} B (sha256 ${meta.sha256[henTargetRel].slice(0, 12)}...)`);
+    log('  Features: Built-in LayeredFS + exefs/meta.bin auto-merge + loose-exefs IPS');
     log('');
     log('DONE! Patched kaiHEN ready for Launch kaiHEN:');
     log(`  ${outDir}`);
+    log('Reminder: Reboot your Switch 2 once if an older kaiHEN ran since last boot, then click "Launch kaiHEN" below!');
+    return outDir;
+  } finally {
+    try { fs.rmSync(tmpRoot, {recursive: true, force: true}); } catch {}
+  }
+}
+
+async function downloadLatestStockKaihen(opts = {}) {
+  const log = msg => console.log(msg);
+  log('========================================================');
+  log('  KaiVesper Prep — Download Latest Stock kaiHEN (Native LFS)');
+  log('========================================================');
+
+  let tag = KAIHEN_LATEST_FALLBACK_TAG;
+  let zipUrl = `https://github.com/ouncebrew/kaihen/releases/download/${tag}/kaiHEN-${tag}.zip`;
+
+  log('[1/3] Checking latest ouncebrew/kaihen release on GitHub...');
+  try {
+    const res = await fetch('https://api.github.com/repos/ouncebrew/kaihen/releases/latest', {
+      headers: {'User-Agent': 'KaiVesper-Prep', Accept: 'application/vnd.github+json'}
+    });
+    if (res.ok) {
+      const rel = await res.json();
+      const asset = (rel.assets || []).find(a => a.name && /^kaiHEN-.+\.zip$/i.test(a.name));
+      if (rel.tag_name && asset && asset.browser_download_url) {
+        tag = rel.tag_name;
+        zipUrl = asset.browser_download_url;
+      }
+    }
+  } catch {}
+  log(`  Latest release: kaiHEN ${tag}`);
+
+  const outDir = (opts.outDir && String(opts.outDir).trim())
+    ? path.resolve(String(opts.outDir).trim())
+    : path.join(BASE_DATA_DIR, `kaiHEN-${tag}-stock`);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-kaihen-stock-'));
+  try {
+    log(`[2/3] Downloading kaiHEN-${tag}.zip...`);
+    const zipPath = path.join(tmpRoot, `kaiHEN-${tag}.zip`);
+    const sz = await downloadFile(zipUrl, zipPath);
+    log(`  Downloaded ${(sz / 1024 / 1024).toFixed(2)} MB. Extracting...`);
+    const extDir = path.join(tmpRoot, 'ext');
+    await extractZip(zipPath, extDir);
+
+    let root = findDirContaining(extDir, ['bootstrap.bin', 'sdcard/kaihen/bin/ro/main']);
+    if (!root) root = findDirContaining(extDir, ['bootstrap.bin', 'ro/main']);
+    if (!root) throw new Error(`kaiHEN-${tag}.zip archive layout not recognized (missing bootstrap.bin / ro/main)`);
+
+    fs.rmSync(outDir, {recursive: true, force: true});
+    fs.mkdirSync(outDir, {recursive: true});
+    fs.cpSync(root, outDir, {recursive: true, force: true});
+
+    const hasSystemJson = fs.existsSync(path.join(outDir, 'sdcard', 'kaihen', 'system.json'));
+    fs.writeFileSync(path.join(outDir, '.kaivesper-stock.json'), JSON.stringify({
+      tool: 'KaiVesper Prep',
+      tag,
+      nativeLfs: hasSystemJson || tag >= '20261128',
+      downloadedAt: new Date().toISOString()
+    }, null, 2) + '\n', 'utf8');
+
+    log('[3/3] Ensuring ns2jb is up to date for sdcard/ layout...');
+    await ensureNs2jb(null, log, {requireNewLayout: true});
+
+    log('');
+    log(`DONE! Stock kaiHEN ${tag} (with Built-in LayeredFS — ZERO Docker!) is ready:`);
+    log(`  ${outDir}`);
+    log('Reminder: Reboot your Switch 2 once if an older kaiHEN ran since last boot, then click "Launch kaiHEN" below!');
     return outDir;
   } finally {
     try { fs.rmSync(tmpRoot, {recursive: true, force: true}); } catch {}
@@ -431,13 +536,19 @@ if (require.main === module) {
       console.error('ERROR:', err.message || err);
       process.exit(1);
     });
+  } else if (args[0] === '--download-stock-json' && args[1]) {
+    downloadLatestStockKaihen(JSON.parse(args[1])).catch(err => {
+      console.error('ERROR:', err.message || err);
+      process.exit(1);
+    });
   } else {
-    console.log('Usage: node kaihen-win.cjs --patch-json <json>');
+    console.log('Usage: node kaihen-win.cjs --patch-json <json> | --download-stock-json <json>');
   }
 }
 
 module.exports = {
   KAIHEN_TAG,
+  KAIHEN_LATEST_FALLBACK_TAG,
   DEFAULT_PATCHED_DIR,
   DEFAULT_NS2JB_DIR,
   DEFAULT_DOCKER_IMAGE,
@@ -445,8 +556,10 @@ module.exports = {
   detectWslNode,
   toWslPath,
   inspectKaihenDir,
+  findLatestStockKaihenDir,
   listLanIps,
   findNs2jbDir,
   ensureNs2jb,
   patchAndBuildKaihen,
+  downloadLatestStockKaihen,
 };
