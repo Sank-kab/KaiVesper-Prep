@@ -12,6 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const {decodeZbic} = require('./lib/zbic.cjs');
+const {scanMtpGames, pullMtpGameExefs, pushMtpFile} = require('./lib/win-mtp.cjs');
 
 const ROOT = __dirname;
 const LIB_DIR = path.join(ROOT, 'lib');
@@ -765,26 +766,22 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
   }
 }
 
-/* Mode 3: Scan all existing games already on MicroSD (/ns2jb-modloader/sw1, /sw2, /contents/.../games)
+/* Mode 3: Scan existing games on MicroSD (/ns2jb-modloader/sw1, /sw2, /contents/.../games)
+ * OR in any local PC folder (e.g. copied over OunceMTP: exefs/, single game profile, sw2/, or ns2jb-modloader/)
  * and apply universal compatibility patches (FinishStartupLogo, MountTemporaryStorage->RamDisk, meta.bin)
  * in-place without re-extracting or re-copying romfs.bin! */
-function patchExistingSdGames({sdDrive = null}) {
-  const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
-  if (!letter) fail('Select a MicroSD drive letter first.');
-  const baseRoot = `${letter}:\\ns2jb-modloader`;
-  if (!fs.existsSync(baseRoot)) fail(`Folder not found on MicroSD: ${baseRoot}`);
-
-  const targets = [];
+function collectModloaderTargets(modloaderRoot, targets) {
   for (const gen of ['sw2', 'sw1']) {
-    const dir = path.join(baseRoot, gen);
+    const dir = path.join(modloaderRoot, gen);
     if (!fs.existsSync(dir)) continue;
     for (const ent of fs.readdirSync(dir, {withFileTypes: true})) {
       if (ent.isDirectory() && !ent.name.startsWith('.')) {
-        targets.push({label: `${gen}/${ent.name}`, dir: path.join(dir, ent.name), gen});
+        const profileDir = path.join(dir, ent.name);
+        targets.push({label: `${gen}/${ent.name}`, dir: profileDir, exefsDir: path.join(profileDir, 'exefs'), gen});
       }
     }
   }
-  const contentsDir = path.join(baseRoot, 'contents');
+  const contentsDir = path.join(modloaderRoot, 'contents');
   if (fs.existsSync(contentsDir)) {
     for (const tidEnt of fs.readdirSync(contentsDir, {withFileTypes: true})) {
       if (!tidEnt.isDirectory() || !/^0[14][0-9a-f]{14}$/i.test(tidEnt.name)) continue;
@@ -793,22 +790,201 @@ function patchExistingSdGames({sdDrive = null}) {
       if (!fs.existsSync(gamesDir)) continue;
       for (const ent of fs.readdirSync(gamesDir, {withFileTypes: true})) {
         if (ent.isDirectory() && !ent.name.startsWith('.')) {
-          targets.push({label: `contents/${tidEnt.name}/${ent.name}`, dir: path.join(gamesDir, ent.name), gen});
+          const profileDir = path.join(gamesDir, ent.name);
+          targets.push({label: `contents/${tidEnt.name}/${ent.name}`, dir: profileDir, exefsDir: path.join(profileDir, 'exefs'), gen});
         }
       }
     }
   }
+}
+
+function patchExistingMtpGames({mtpPath}) {
+  const storagePath = String(mtpPath || '').trim();
+  if (!storagePath) fail('Select a Switch 2 MTP device first.');
+
+  console.log('Scanning Switch 2 over MTP (OunceMTP)...');
+  const games = scanMtpGames(storagePath);
+  if (!games.length) {
+    console.log('No game profiles found inside /ns2jb-modloader/ on this MTP device.');
+    return storagePath;
+  }
+
+  console.log(`Found ${games.length} profile(s) on Switch 2 (MTP). Only exefs/ modules are read — romfs.bin is never touched!\n`);
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kvp-mtp-'));
+  let updated = 0;
+
+  try {
+    for (let i = 0; i < games.length; i++) {
+      const item = games[i];
+      if (!item.hasExefs) {
+        if (item.hasExefsNsp) {
+          console.log(`[SKIP] ${item.label}: uses legacy exefs.nsp`);
+        } else {
+          console.log(`[SKIP] ${item.label}: RomFS-only profile (no exefs/ folder)`);
+        }
+        continue;
+      }
+
+      console.log(`[${i + 1}/${games.length}] Reading exefs/ for ${item.label} over MTP...`);
+      const workDir = path.join(tmpRoot, `g${i}`);
+      fs.mkdirSync(workDir, {recursive: true});
+      pullMtpGameExefs(storagePath, item.relPath, workDir);
+
+      const exefsDir = path.join(workDir, 'exefs');
+      const patchDir = path.join(workDir, 'exefs_patches');
+      let changed = false;
+
+      try {
+        const patch = detectAutoSdkPatches(exefsDir);
+        if (patch) {
+          const outFile = path.join(patchDir, patch.buildId + '.ips32');
+          const prev = fs.existsSync(outFile) ? fs.readFileSync(outFile) : null;
+          if (!prev || !prev.equals(patch.bytes)) {
+            fs.mkdirSync(patchDir, {recursive: true});
+            fs.writeFileSync(outFile, patch.bytes);
+            pushMtpFile(storagePath, `${item.relPath}/exefs_patches`, outFile);
+            console.log(`[PATCHED] ${item.label}: uploaded exefs_patches/${patch.buildId}.ips32 (${patch.applied.join(' + ')})`);
+            changed = true;
+          } else {
+            console.log(`[OK]      ${item.label}: SDK patch already up to date (${patch.applied.join(' + ')})`);
+          }
+        } else {
+          console.log(`[OK]      ${item.label}: no SDK IPS patch needed`);
+        }
+      } catch (e) {
+        console.log(`[WARN]    ${item.label}: skipped SDK patch check (${e.message})`);
+      }
+
+      const metaPath = path.join(exefsDir, 'meta.bin');
+      if (!item.hasMeta && !fs.existsSync(metaPath)) {
+        const npdmPath = path.join(exefsDir, 'main.npdm');
+        let wroteMeta = false;
+        let metaDesc = '';
+        if (fs.existsSync(npdmPath)) {
+          try {
+            const fd = fs.openSync(npdmPath, 'r');
+            const meta = Buffer.alloc(128);
+            const n = fs.readSync(fd, meta, 0, 128, 0);
+            fs.closeSync(fd);
+            if (n === 128 && meta.toString('ascii', 0, 4) === 'META') {
+              fs.writeFileSync(metaPath, meta);
+              wroteMeta = true;
+              metaDesc = 'exported from main.npdm';
+            }
+          } catch {}
+        } else if (item.gen === 'sw2') {
+          const meta = Buffer.alloc(128);
+          meta.write('META', 0, 'ascii');
+          meta.writeUInt32LE(0x3000000, 0x14);
+          meta.writeUInt32LE(0x200000, 0x1c);
+          fs.writeFileSync(metaPath, meta);
+          wroteMeta = true;
+          metaDesc = '48 MB SystemResourceSize / 2 MB Stack';
+        }
+        if (wroteMeta) {
+          pushMtpFile(storagePath, `${item.relPath}/exefs`, metaPath);
+          console.log(`[META]    ${item.label}: uploaded exefs/meta.bin (${metaDesc})`);
+          changed = true;
+        }
+      }
+
+      if (changed) updated++;
+    }
+  } finally {
+    try { fs.rmSync(tmpRoot, {recursive: true, force: true}); } catch {}
+  }
+
+  console.log(`\nDONE! Scanned ${games.length} profile(s) over MTP — updated ${updated}.`);
+  return storagePath;
+}
+
+function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}) {
+  if (mtpPath && String(mtpPath).trim()) {
+    return patchExistingMtpGames({mtpPath});
+  }
+  const targets = [];
+  let baseRoot = null;
+  const isLocalFolder = Boolean(targetDir && String(targetDir).trim());
+
+  if (isLocalFolder) {
+    const resolved = path.resolve(String(targetDir).trim());
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      fail(`Folder not found: ${resolved}`);
+    }
+    baseRoot = resolved;
+
+    const nestedModloader = path.join(resolved, 'ns2jb-modloader');
+    const directExefs = path.join(resolved, 'exefs');
+    const hasDirectExefs = fs.existsSync(directExefs) && fs.statSync(directExefs).isDirectory();
+    const hasDirectExefsNsp = fs.existsSync(path.join(resolved, 'exefs.nsp'));
+    const isRawExefsDir = !hasDirectExefs && (fs.existsSync(path.join(resolved, 'main')) || fs.existsSync(path.join(resolved, 'sdk')));
+
+    if (fs.existsSync(nestedModloader) && fs.statSync(nestedModloader).isDirectory()) {
+      baseRoot = nestedModloader;
+      collectModloaderTargets(nestedModloader, targets);
+    } else if (
+      fs.existsSync(path.join(resolved, 'sw2')) ||
+      fs.existsSync(path.join(resolved, 'sw1')) ||
+      fs.existsSync(path.join(resolved, 'contents'))
+    ) {
+      collectModloaderTargets(resolved, targets);
+    } else if (hasDirectExefs || hasDirectExefsNsp) {
+      const detected = hasDirectExefs ? detectExefsGen(directExefs).gen : null;
+      targets.push({
+        label: path.basename(resolved),
+        dir: resolved,
+        exefsDir: directExefs,
+        gen: detected || 'sw2'
+      });
+    } else if (isRawExefsDir) {
+      const namedExefs = path.basename(resolved).toLowerCase() === 'exefs';
+      const profileDir = namedExefs ? path.dirname(resolved) : resolved;
+      const detected = detectExefsGen(resolved).gen;
+      baseRoot = profileDir;
+      targets.push({
+        label: namedExefs ? path.basename(profileDir) : path.basename(resolved),
+        dir: profileDir,
+        exefsDir: resolved,
+        gen: detected || 'sw2'
+      });
+    } else {
+      const fallbackGen = path.basename(resolved).toLowerCase() === 'sw1' ? 'sw1' : 'sw2';
+      for (const ent of fs.readdirSync(resolved, {withFileTypes: true})) {
+        if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+        const sub = path.join(resolved, ent.name);
+        const subExefs = path.join(sub, 'exefs');
+        const subHasExefs = fs.existsSync(subExefs) && fs.statSync(subExefs).isDirectory();
+        const subHasNsp = fs.existsSync(path.join(sub, 'exefs.nsp'));
+        if (subHasExefs || subHasNsp) {
+          const detected = subHasExefs ? detectExefsGen(subExefs).gen : null;
+          targets.push({
+            label: ent.name,
+            dir: sub,
+            exefsDir: subExefs,
+            gen: detected || fallbackGen
+          });
+        }
+      }
+    }
+  } else {
+    const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+    if (!letter) fail('Select a MicroSD drive letter first.');
+    baseRoot = `${letter}:\\ns2jb-modloader`;
+    if (!fs.existsSync(baseRoot)) fail(`Folder not found on MicroSD: ${baseRoot}`);
+    collectModloaderTargets(baseRoot, targets);
+  }
 
   if (!targets.length) {
     console.log(`No game profiles found inside ${baseRoot}.`);
+    console.log('Tip: pick a folder containing exefs/, a game profile folder, sw2/, or ns2jb-modloader/.');
     return baseRoot;
   }
 
-  console.log(`Scanning ${targets.length} existing profile(s) on ${baseRoot}...\n`);
+  console.log(`Scanning ${targets.length} existing profile(s) in ${baseRoot}...\n`);
   let updated = 0;
 
   for (const item of targets) {
-    const exefsDir = path.join(item.dir, 'exefs');
+    const exefsDir = item.exefsDir || path.join(item.dir, 'exefs');
     const hasExefsDir = fs.existsSync(exefsDir) && fs.statSync(exefsDir).isDirectory();
     const hasExefsNsp = fs.existsSync(path.join(item.dir, 'exefs.nsp'));
 
@@ -872,7 +1048,11 @@ function patchExistingSdGames({sdDrive = null}) {
     if (changed) updated++;
   }
 
-  console.log(`\nDONE! Scanned ${targets.length} profile(s) on ${baseRoot} — updated ${updated}.`);
+  console.log(`\nDONE! Scanned ${targets.length} profile(s) — updated ${updated}.`);
+  console.log(`  ${baseRoot}`);
+  if (isLocalFolder && updated > 0) {
+    console.log('Tip (OunceMTP): copy the generated exefs_patches/ folder and exefs/meta.bin back to your game folder on Switch 2.');
+  }
   return baseRoot;
 }
 

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawn, execFile} = require('node:child_process');
 const {pickFile, pickFolder, openInExplorer} = require('./lib/win-dialogs.cjs');
+const {listMtpDevices} = require('./lib/win-mtp.cjs');
 const {resolveWindowsNup, nupEnv, inspectSw1Folder, VENV_DIR, DEFAULT_OUT_BASE} = require('./prepare-win.cjs');
 const {
   DEFAULT_PATCHED_DIR,
@@ -335,15 +336,16 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/env' && req.method === 'GET') {
-      const [py, nup, docker] = await Promise.all([checkPython(), checkNup(), detectDocker()]);
+      const [py, nup, docker, mtpDevices] = await Promise.all([checkPython(), checkNup(), detectDocker(), listMtpDevices()]);
       const defaultKaihenInfo = inspectKaihenDir(DEFAULT_PATCHED_DIR);
       return sendJson(res, 200, {
-        apiVersion: 3,
+        apiVersion: 4,
         node: process.version,
         python: py,
         nup,
         docker,
         drives: detectDrives(),
+        mtpDevices,
         lanIps: listLanIps(),
         ns2jbDir: findNs2jbDir(null),
         defaultPatchedKaihen: defaultKaihenInfo,
@@ -460,7 +462,10 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/open-folder' && req.method === 'POST') {
       const body = await readBody(req);
-      if (body.path && fs.existsSync(body.path)) openInExplorer(body.path);
+      if (!body.path || !fs.existsSync(body.path)) {
+        return sendJson(res, 404, {error: 'Output folder not found: ' + (body.path || '')});
+      }
+      openInExplorer(body.path);
       return sendJson(res, 200, {ok: true});
     }
 

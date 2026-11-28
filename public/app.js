@@ -115,6 +115,8 @@ function renderJobState(st) {
   $('btn-sw1-start').disabled = running;
   $('btn-patch-sd').disabled = running;
   $('btn-sw1-patch-sd').disabled = running;
+  $('btn-patch-folder').disabled = running;
+  $('btn-sw1-patch-folder').disabled = running;
   $('btn-kh-patch').disabled = running;
   $('btn-stop').classList.toggle('hidden', !running);
   $('btn-sw1-stop').classList.toggle('hidden', !running);
@@ -166,14 +168,23 @@ function renderKaihenState(st) {
   $('kh-ready-banner').classList.toggle('hidden', !lastKaihenState.ready);
 }
 
-function populateDriveSelect(sel, drives) {
+function populateDriveSelect(sel, drives, mtpDevices = []) {
   const prev = sel.value;
   sel.innerHTML = '';
+  const hasPhysicalModloader = drives.some(d => d.hasModloader);
   for (const d of drives) {
     const opt = document.createElement('option');
     opt.value = d.letter;
     opt.textContent = `${d.letter}:` + (d.hasModloader ? t('sdTag') : '');
     if (prev ? d.letter === prev : d.hasModloader) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  for (const m of (mtpDevices || [])) {
+    const val = `mtp::${m.id}`;
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = `MTP: ${m.deviceName} (${m.storageName})` + (m.hasModloader ? t('sdTag') : '');
+    if (prev ? val === prev : (!hasPhysicalModloader && m.hasModloader)) opt.selected = true;
     sel.appendChild(opt);
   }
 }
@@ -217,9 +228,10 @@ function renderEnv(env) {
     dk.className = 'pill warn';
   }
 
-  const drives = env.drives && env.drives.length ? env.drives : [{letter: 'D', hasModloader: false}];
-  populateDriveSelect($('sd-drive'), drives);
-  populateDriveSelect($('sw1-sd-drive'), drives);
+  const mtpDevices = env.mtpDevices || [];
+  const drives = (env.drives && env.drives.length) ? env.drives : (mtpDevices.length ? [] : [{letter: 'D', hasModloader: false}]);
+  populateDriveSelect($('sd-drive'), drives, mtpDevices);
+  populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
   populateIpSelect($('kh-ip'), env.lanIps || []);
 
   if (!$('kh-launch-dir').value.trim() && env.defaultPatchedKaihen && env.defaultPatchedKaihen.valid) {
@@ -437,6 +449,7 @@ $('btn-start').addEventListener('click', async () => {
   const gameName = $('game-name').value.trim();
   if (!nupPath || !gameName) return toast(t('toastMissingFields'), true);
   const isSd = $('dest-mode').value === 'sd';
+  if (isSd && $('sd-drive').value.startsWith('mtp::')) return toast(t('toastMtpOnlyPatch'), true);
   try {
     logs = [];
     lastOutput = null;
@@ -461,6 +474,7 @@ $('btn-sw1-start').addEventListener('click', async () => {
   const gameName = $('sw1-name').value.trim();
   if ((!exefsPath && !romfsPath) || !gameName) return toast(t('toastSw1Missing'), true);
   const isSd = $('sw1-dest-mode').value === 'sd';
+  if (isSd && $('sw1-sd-drive').value.startsWith('mtp::')) return toast(t('toastMtpOnlyPatch'), true);
   try {
     logs = [];
     lastOutput = null;
@@ -483,21 +497,44 @@ $('btn-sw1-start').addEventListener('click', async () => {
 });
 
 const runPatchSd = async (selectId) => {
-  const sdDrive = $(selectId).value;
-  if (!sdDrive) return toast(t('toastNoSdDrive'), true);
+  const val = $(selectId).value;
+  if (!val) return toast(t('toastNoSdDrive'), true);
   try {
     logs = [];
     lastOutput = null;
     renderLogs();
-    await api('/api/patch-sd', {method: 'POST', body: JSON.stringify({sdDrive})});
-    toast(t('toastPatchSdStarted'));
+    if (val.startsWith('mtp::')) {
+      await api('/api/patch-sd', {method: 'POST', body: JSON.stringify({mtpPath: val.slice(5)})});
+      toast(t('toastPatchMtpStarted'));
+    } else {
+      await api('/api/patch-sd', {method: 'POST', body: JSON.stringify({sdDrive: val})});
+      toast(t('toastPatchSdStarted'));
+    }
+  } catch (e) { toast(e.message, true); }
+};
+const runPatchFolder = async () => {
+  try {
+    const res = await api('/api/dialog/folder', {
+      method: 'POST',
+      body: JSON.stringify({description: 'Select local folder to patch (exefs/, game profile, sw2/, or ns2jb-modloader/)'})
+    });
+    if (!res.path) return;
+    logs = [];
+    lastOutput = null;
+    renderLogs();
+    await api('/api/patch-sd', {method: 'POST', body: JSON.stringify({targetDir: res.path})});
+    toast(t('toastPatchFolderStarted'));
   } catch (e) { toast(e.message, true); }
 };
 $('btn-patch-sd').addEventListener('click', () => runPatchSd('sd-drive'));
 $('btn-sw1-patch-sd').addEventListener('click', () => runPatchSd('sw1-sd-drive'));
+$('btn-patch-folder').addEventListener('click', runPatchFolder);
+$('btn-sw1-patch-folder').addEventListener('click', runPatchFolder);
 
 const stopJob = () => api('/api/prepare/stop', {method: 'POST'}).catch(e => toast(e.message, true));
-const openOut = () => { if (lastOutput) api('/api/open-folder', {method: 'POST', body: JSON.stringify({path: lastOutput})}); };
+const openOut = () => {
+  if (lastOutput) api('/api/open-folder', {method: 'POST', body: JSON.stringify({path: lastOutput})}).catch(e => toast(e.message, true));
+};
 $('btn-stop').addEventListener('click', stopJob);
 $('btn-sw1-stop').addEventListener('click', stopJob);
 $('btn-kh-patch-stop').addEventListener('click', stopJob);
