@@ -405,6 +405,7 @@ $('btn-browse-kh-launch').addEventListener('click', async () => {
 $('kh-launch-dir').addEventListener('change', inspectKaihenLaunchDir);
 
 $('btn-kh-download-stock').addEventListener('click', async () => {
+  if (!window.confirm(t('confirmKhStockWarn'))) return;
   try {
     logs = [];
     lastOutput = null;
