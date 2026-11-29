@@ -368,6 +368,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === '/api/ping' && req.method === 'GET') {
+      return sendJson(res, 200, {ok: true, apiVersion: 5});
+    }
+
     if (pathname === '/api/env' && req.method === 'GET') {
       const [py, nup, docker, mtpDevices] = await Promise.all([checkPython(), checkNup(), detectDocker(), listMtpDevices()]);
       const defaultKaihenInfo = inspectKaihenDir(DEFAULT_PATCHED_DIR);

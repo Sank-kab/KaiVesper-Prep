@@ -5,6 +5,7 @@ param(
   [string]$Action,
   [string]$StoragePath = '',
   [string]$RelPath = '',
+  [string]$ExefsRelPath = '',
   [string]$DestDir = '',
   [string]$SrcFile = ''
 )
@@ -173,6 +174,61 @@ if ($Action -eq 'scan') {
     }
   }
 
+  # Also detect currently ACTIVE games staged in kaihen/contents/<TID>/ by KaiVesper v0.4.0+
+  $vesperFolder = Navigate-RelFolder $storageFolder 'vesper' $false
+  $khContentsFolder = Navigate-RelFolder $storageFolder 'kaihen/contents' $false
+  if ($vesperFolder -and $khContentsFolder) {
+    $cfgTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("kvp-mtp-cfg-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $cfgTmp | Out-Null
+    try {
+      $cfgDestSh = $sh.NameSpace($cfgTmp)
+      foreach ($cf in $vesperFolder.Items()) {
+        if ($cf.IsFolder -or $cf.Name -notmatch '^kaihen_lfs_([0-9a-fA-F]{16})\.cfg$') { continue }
+        $tid = $Matches[1].ToLowerInvariant()
+        $tidItem = Find-ChildItem $khContentsFolder $tid
+        if (-not $tidItem -or -not $tidItem.IsFolder) { continue }
+        $stagedExefs = Find-ChildItem $tidItem.GetFolder 'exefs'
+        if (-not $stagedExefs -or -not $stagedExefs.IsFolder) { continue }
+        $stagedMeta = $null -ne (Find-ChildItem $stagedExefs.GetFolder 'meta.bin')
+
+        $localCfg = Join-Path $cfgTmp $cf.Name
+        if (Test-Path -LiteralPath $localCfg) { Remove-Item -LiteralPath $localCfg -Force -ErrorAction SilentlyContinue }
+        $cfgDestSh.CopyHere($cf, 20)
+        Wait-LocalFileReady $localCfg 15000 | Out-Null
+        if (-not (Test-Path -LiteralPath $localCfg)) { continue }
+        $cfgText = Get-Content -LiteralPath $localCfg -Raw -ErrorAction SilentlyContinue
+        if ($cfgText -notmatch '(?m)^src_dir=(.+)$') { continue }
+        $srcRel = ($Matches[1].Trim() -replace '^sdmc:/', '' -replace '\\', '/').Trim('/')
+        $profName = if ($cfgText -match '(?m)^name=(.+)$') { $Matches[1].Trim() } else { $tid }
+        $gen = if ($tid.StartsWith('01')) { 'sw1' } else { 'sw2' }
+        $stagedRel = "kaihen/contents/$tid"
+
+        $matched = $null
+        foreach ($g in $games) {
+          if ($g.relPath -ieq $srcRel) { $matched = $g; break }
+        }
+        if ($matched) {
+          $matched.hasExefs = $true
+          $matched.hasMeta = $stagedMeta
+          $matched.label = "$($matched.label) [ACTIVE in kaihen/contents]"
+          $matched | Add-Member -NotePropertyName exefsRelPath -NotePropertyValue $stagedRel -Force
+        } else {
+          $games += [PSCustomObject]@{
+            label        = "$profName [ACTIVE in kaihen/contents]"
+            gen          = $gen
+            relPath      = $srcRel
+            exefsRelPath = $stagedRel
+            hasExefs     = $true
+            hasExefsNsp  = $false
+            hasMeta      = $stagedMeta
+          }
+        }
+      }
+    } finally {
+      Remove-Item -LiteralPath $cfgTmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+
   if ($games.Count -eq 0) {
     Write-Output '[]'
   } else {
@@ -183,27 +239,34 @@ if ($Action -eq 'scan') {
 
 if ($Action -eq 'pull') {
   $gameFolder = Navigate-RelFolder $storageFolder $RelPath $false
-  if (-not $gameFolder) { throw "Game folder not found on MTP: $RelPath" }
+  $exefsParent = if ($ExefsRelPath -and $ExefsRelPath.Trim() -ne '') {
+    Navigate-RelFolder $storageFolder $ExefsRelPath $false
+  } else {
+    $gameFolder
+  }
+  if (-not $gameFolder -and -not $exefsParent) { throw "Game folder not found on MTP: $RelPath" }
 
   $exefsDest = Join-Path $DestDir 'exefs'
   $patchDest = Join-Path $DestDir 'exefs_patches'
   New-Item -ItemType Directory -Force -Path $exefsDest | Out-Null
   New-Item -ItemType Directory -Force -Path $patchDest | Out-Null
 
-  $exefsItem = Find-ChildItem $gameFolder 'exefs'
+  $exefsItem = if ($exefsParent) { Find-ChildItem $exefsParent 'exefs' } else { $null }
   if ($exefsItem -and $exefsItem.IsFolder) {
     $destSh = $sh.NameSpace($exefsDest)
     foreach ($f in $exefsItem.GetFolder.Items()) {
       if ($f.IsFolder) { continue }
       $n = $f.Name.ToLowerInvariant()
-      if ($n -eq 'main' -or $n -eq 'sdk' -or $n -eq 'main.npdm' -or $n -eq 'meta.bin' -or $n -like 'subsdk*') {
+      # KaiVesper creates empty subsdk*.stub markers for unused Host modules.
+      # Only real subsdk executables are needed for SDK patch detection.
+      if ($n -eq 'main' -or $n -eq 'sdk' -or $n -eq 'main.npdm' -or $n -eq 'meta.bin' -or $n -match '^subsdk[0-9]+$') {
         $destSh.CopyHere($f, 20) # FOF_SILENT | FOF_NOCONFIRMATION
         Wait-LocalFileReady (Join-Path $exefsDest $f.Name) | Out-Null
       }
     }
   }
 
-  $patchesItem = Find-ChildItem $gameFolder 'exefs_patches'
+  $patchesItem = if ($gameFolder) { Find-ChildItem $gameFolder 'exefs_patches' } else { $null }
   if ($patchesItem -and $patchesItem.IsFolder) {
     $destPSh = $sh.NameSpace($patchDest)
     foreach ($f in $patchesItem.GetFolder.Items()) {
@@ -215,7 +278,7 @@ if ($Action -eq 'pull') {
     }
   }
 
-  $vinfoItem = Find-ChildItem $gameFolder 'vesper.info'
+  $vinfoItem = if ($gameFolder) { Find-ChildItem $gameFolder 'vesper.info' } else { $null }
   if ($vinfoItem -and -not $vinfoItem.IsFolder) {
     $destRootSh = $sh.NameSpace($DestDir)
     $destRootSh.CopyHere($vinfoItem, 20)

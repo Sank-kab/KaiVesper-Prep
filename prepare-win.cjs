@@ -1237,7 +1237,8 @@ function patchExistingMtpGames({mtpPath}) {
       console.log(`[${i + 1}/${games.length}] Reading exefs/ for ${item.label} over MTP...`);
       const workDir = path.join(tmpRoot, `g${i}`);
       fs.mkdirSync(workDir, {recursive: true});
-      pullMtpGameExefs(storagePath, item.relPath, workDir);
+      const exefsRel = item.exefsRelPath || item.relPath;
+      pullMtpGameExefs(storagePath, item.relPath, workDir, exefsRel);
 
       const exefsDir = path.join(workDir, 'exefs');
       const patchDir = path.join(workDir, 'exefs_patches');
@@ -1257,7 +1258,7 @@ function patchExistingMtpGames({mtpPath}) {
           }
           const sdkPath = path.join(exefsDir, 'sdk');
           if (bakeIps32IntoNso(sdkPath, patch.bytes)) {
-            pushMtpFile(storagePath, `${item.relPath}/exefs`, sdkPath);
+            pushMtpFile(storagePath, `${exefsRel}/exefs`, sdkPath);
             console.log(`[BAKED]   ${item.label}: uploaded pre-patched exefs/sdk (kaiHEN 20261128+ compatible!)`);
             changed = true;
           } else if (!changed) {
@@ -1297,7 +1298,7 @@ function patchExistingMtpGames({mtpPath}) {
           metaDesc = '48 MB SystemResourceSize / 2 MB Stack';
         }
         if (wroteMeta) {
-          pushMtpFile(storagePath, `${item.relPath}/exefs`, metaPath);
+          pushMtpFile(storagePath, `${exefsRel}/exefs`, metaPath);
           console.log(`[META]    ${item.label}: uploaded exefs/meta.bin (${metaDesc})`);
           changed = true;
         }
