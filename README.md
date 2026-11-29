@@ -85,7 +85,7 @@
 ## Quick Start
 
 1. Download or clone this repository and double-click **`Launch KaiVesper Prep.vbs`** (or `launch.bat`).
-   - The app starts a local server on `http://127.0.0.1:47822` and opens in a clean app window (Microsoft Edge app mode, or your default browser).
+   - The launcher starts a local server on `127.0.0.1`, selects an available port, and opens the app window (Microsoft Edge app mode, or your default browser).
 2. **Patch & Launch `kaiHEN 20261128.1` (Tab 3 — `kaiHEN (Patch & Launch)`):**
    - Click **`Patch & Build kaiHEN 20261128.1 (LFS + meta.bin)`** *(recommended — requires Docker)* to auto-download official `kaiHEN-20261128.1.zip` and build the KaiVesper-enhanced `kaiHEN` (`MetaMerge + DirectRomfs + LooseIPS`). Or click **`Download Stock kaiHEN`** if you don't have Docker.
    - Once finished, the folder is auto-filled below! Select your **PC LAN IP**, open **SmileBASIC** in Direct mode on your Switch 2, click **`Launch kaiHEN`**, and enter the highlighted `V=START(...)` command on Switch 2.
