@@ -1,111 +1,77 @@
+diff --git a/hen/source/game_arm.cpp b/hen/source/game_arm.cpp
+index e8efa4c..91cd79c 100644
+--- a/hen/source/game_arm.cpp
++++ b/hen/source/game_arm.cpp
+@@ -21,8 +21,6 @@ constexpr Result PathNotFound = MAKERESULT(2, 1);
+ /// The content attributes of the game's code file system, in Loader's
+ /// OpenCodeFileSystem request and in readSignedPolicy.
+ constexpr u32 GameAttributes = 1;
+-/// The content attributes of a Switch 1 game's code mount.
+-constexpr u32 Switch1CodeAttributes = 0;
+ constexpr u32 NativeNpadRevision = 5;
+ constexpr char GamePackagePath[] = "@Sdcard:/kaihen/bin/game/exefs.nsp";
+ constexpr char GameMainPath[] = "/kaihen/bin/game/main";
+@@ -427,11 +425,10 @@ Result GameArm::inspectGameRequest(const u8 request[ounce::LoaderRequestSize],
+     }
+     title = arguments.program_id;
+     storage = arguments.storage_id;
+-    if (arguments.content_attributes == GameAttributes) {
+-        kind = GameRequest::Game;
+-    } else if ((title >> 56) == 0x01 &&
+-               arguments.content_attributes == Switch1CodeAttributes) {
++    if ((title >> 56) == 0x01) {
+         kind = GameRequest::Switch1Game;
++    } else if (arguments.content_attributes == GameAttributes) {
++        kind = GameRequest::Game;
+     } else {
+         kind = GameRequest::UnsupportedGame;
+     }
+@@ -597,7 +594,7 @@ Result GameArm::receiveGameMount() {
+         status_.mounts = 1;
+         return 0;
+     }
+-    if (status_.mounts != 1 || !first_closed_ || added.object == first_.object) {
++    if (status_.mounts != 1 || !first_closed_) {
+         return restoreGate(UnexpectedState);
+     }
+ 
 diff --git a/hen/source/layeredfs_controller.cpp b/hen/source/layeredfs_controller.cpp
-index e37c141..7a68ed5 100644
+index e42f3ae..e8bdbe3 100644
 --- a/hen/source/layeredfs_controller.cpp
 +++ b/hen/source/layeredfs_controller.cpp
-@@ -397,10 +397,10 @@ void LayeredFsController::writeStatusFile() const {
+@@ -430,7 +430,7 @@ void LayeredFsController::writeStatusFile() const {
          // Where the last game's mods were looked for, so that a misnamed
          // folder shows here.
          if (!last_folder_id_) {
 -            length = std::snprintf(text, sizeof(text), "LayeredFS: on\n");
 +            length = std::snprintf(text, sizeof(text), "LayeredFS: on\nMetaMerge: on | DirectRomfs: on\n");
          } else {
+             char image[80] = "";
+             if (last_has_image_ && last_image_parts_) {
+@@ -441,7 +441,7 @@ void LayeredFsController::writeStatusFile() const {
+                 std::snprintf(image, sizeof(image), ", romfs.bin");
+             }
              length = std::snprintf(text, sizeof(text),
 -                "LayeredFS: on\nLast game: mods read from "
 +                "LayeredFS: on\nMetaMerge: on | DirectRomfs: on\nLast game: mods read from "
-                 "sdmc:/kaihen/contents/%016lx/ (%u loose RomFS files%s)\n",
+                 "sdmc:/kaihen/contents/%016lx/ (%u loose RomFS files%s%s)\n",
                  last_folder_id_, static_cast<unsigned>(last_loose_files_),
-                 last_has_image_ ? ", romfs.bin" : "");
-diff --git a/hen/source/layeredfs_install_plan.hpp b/hen/source/layeredfs_install_plan.hpp
-index d61f9ee..376259c 100644
---- a/hen/source/layeredfs_install_plan.hpp
-+++ b/hen/source/layeredfs_install_plan.hpp
-@@ -92,6 +92,8 @@ class LayeredFsInstallation {
-         u64 program_id, LayeredFsLooseCatalog* catalog);
-     /// True when the title has a RomFS image (romfs.bin) on SD.
-     bool hasRomfsImage(u64 program_id);
-+    /// True when the title replaces ExeFS main (full-game replacement).
-+    bool hasExefsReplacement(u64 program_id);
-     /// Opens the title's RomFS image for reading. FS's path-not-found result
-     /// when it has none.
-     Result openRomfsImage(u64 program_id, FsFile* file, s64* size);
-diff --git a/hen/source/layeredfs_snapshot.cpp b/hen/source/layeredfs_snapshot.cpp
-index 34fd646..723a515 100644
---- a/hen/source/layeredfs_snapshot.cpp
-+++ b/hen/source/layeredfs_snapshot.cpp
-@@ -360,6 +360,39 @@ Result buildLayeredFsSnapshot(LayeredFsInstallation& installation,
-     if (R_SUCCEEDED(result) &&
-         !formatLayeredFsRomfsRoot(program_id, sources.romfs_root))
-         result = InvalidInput;
-+    // Direct whole-image romfs.bin fast path for full-game replacement
-+    // (exefs/main or exefs.nsp + romfs.bin, no loose romfs/ files):
-+    // publishes 1 range [0..image_size) in <1ms using ~200 B FS RAM, avoiding
-+    // the ~10k-file / 6 MiB / 10s composer limit on huge games!
-+    if (R_SUCCEEDED(result) && catalog.count() == 0 &&
-+        installation.hasRomfsImage(program_id) &&
-+        installation.hasExefsReplacement(program_id)) {
-+        FsFile image_file = {};
-+        s64 image_size = 0;
-+        if (formatLayeredFsRomfsImagePath(program_id, sources.image_path) &&
-+            R_SUCCEEDED(installation.openRomfsImage(program_id, &image_file,
-+                                                    &image_size))) {
-+            fsFileClose(&image_file);
-+            if (image_size >= 0x50) {
-+                const u64 full_size = static_cast<u64>(image_size);
-+                const u64 virtual_size = std::max(full_size, prepared.original_size);
-+                LayeredFs::OverlayRangeSpec full_range = {};
-+                full_range.offset = 0;
-+                full_range.size = full_size;
-+                full_range.file_offset = 0;
-+                full_range.directory = sources.image_path;
-+                full_range.name = nullptr;
-+                if (R_SUCCEEDED(packView(installation, prepared, virtual_size,
-+                                         &full_range, 1, fs_data_address,
-+                                         *snapshot))) {
-+                    snapshot->input_count = 1;
-+                    snapshot->mount.program_id = snapshot->program_id;
-+                    *output = snapshot;
-+                    return 0;
-+                }
-+            }
-+        }
-+    }
-     if (R_SUCCEEDED(result))
-         result = listRomfsImage(installation, program_id, image,
-                                 sources.image_path);
-diff --git a/hen/source/layeredfs_views.cpp b/hen/source/layeredfs_views.cpp
-index 8c184bd..15680a6 100644
---- a/hen/source/layeredfs_views.cpp
-+++ b/hen/source/layeredfs_views.cpp
-@@ -3,6 +3,7 @@
- // caching view metadata on SD, and publishing and retiring views in the FS
- // resident. layeredfs_install_plan.cpp installs the resident itself.
- #include "layeredfs_install_plan.hpp"
-+#include <cstdio>
- 
- #include "layeredfs_heap_channel.hpp"
- #include "layeredfs_heap_layout.hpp"
-@@ -61,6 +62,19 @@ bool LayeredFsInstallation::hasRomfsImage(u64 program_id) {
-            type == FsDirEntryType_File;
- }
- 
-+bool LayeredFsInstallation::hasExefsReplacement(u64 program_id) {
-+    if (!forwarding_active_ || !serviceIsActive(&sd_.s)) return false;
-+    const u64 folder_id = LayeredFs::contentsFolderId(program_id);
-+    if (!folder_id) return false;
-+    char path[LayeredFs::SdTreePathCapacity] = {};
-+    FsDirEntryType type = FsDirEntryType_Dir;
-+    std::snprintf(path, sizeof(path), "/kaihen/contents/%016lx/exefs/main", folder_id);
-+    if (R_SUCCEEDED(fsFsGetEntryType(&sd_, path, &type)) && type == FsDirEntryType_File)
-+        return true;
-+    std::snprintf(path, sizeof(path), "/kaihen/contents/%016lx/exefs.nsp", folder_id);
-+    return R_SUCCEEDED(fsFsGetEntryType(&sd_, path, &type)) && type == FsDirEntryType_File;
-+}
-+
- Result LayeredFsInstallation::openRomfsImage(u64 program_id, FsFile* file,
-                                              s64* size) {
-     char path[LayeredFs::SdTreePathCapacity] = {};
+                 image,
+diff --git a/layeredfs/Makefile b/layeredfs/Makefile
+index 2b44384..b899f23 100644
+--- a/layeredfs/Makefile
++++ b/layeredfs/Makefile
+@@ -7,7 +7,7 @@ include $(LIBOUNCE_NX)/switch2_cpu.mk
+ # The built-in resident's code pages. HEN's heap layout (BuiltinCodeSize in
+ # ../hen/source/layeredfs_heap_layout.hpp) must reserve the same size.
+ BUILTIN_CODE_SIZE := 0x8000
+-A64_RESIDENT_FLAGS := $(SWITCH2_CPU) -mtp=soft -std=gnu++20 -O2 \
++A64_RESIDENT_FLAGS := $(SWITCH2_CPU) -mtp=soft -std=gnu++20 -Os \
+     -Wall -Wextra -Werror -MMD -MP -ffreestanding -fno-builtin \
+     -fno-exceptions -fno-rtti -fPIE -mbranch-protection=bti \
+     -DLAYEREDFS_RESIDENT_CODE_SIZE=$(BUILTIN_CODE_SIZE)
 diff --git a/layeredfs/codefs_runtime.cpp b/layeredfs/codefs_runtime.cpp
-index 59e9228..c3ea7a4 100644
+index ed06c9f..a5dd6cb 100644
 --- a/layeredfs/codefs_runtime.cpp
 +++ b/layeredfs/codefs_runtime.cpp
 @@ -1,12 +1,14 @@
@@ -123,7 +89,7 @@ index 59e9228..c3ea7a4 100644
  extern LayeredFs::CodeFsBindingTable* layeredfsCodeFsBindings
      __attribute__((visibility("hidden")));
  // FS functions, from HEN's profile of the FS image (codefs_entry.S).
-@@ -112,6 +114,183 @@ CodeFsDirectoryMethods directoryMethods() {
+@@ -129,6 +131,183 @@ CodeFsDirectoryMethods directoryMethods() {
      };
  }
  
@@ -307,7 +273,7 @@ index 59e9228..c3ea7a4 100644
  } // namespace
  } // namespace LayeredFs
  
-@@ -192,12 +371,18 @@ extern "C" uint32_t layeredfsOpenCodeFsFile(
+@@ -224,12 +403,18 @@ extern "C" uint32_t layeredfsOpenCodeFsFile(
          __atomic_store_n(&slot->open_lock, 0, __ATOMIC_RELEASE);
      }
      if (selected) {

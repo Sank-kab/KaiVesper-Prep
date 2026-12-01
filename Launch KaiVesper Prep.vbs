@@ -16,7 +16,7 @@ Function ServerReady(port)
   http.Send
   If Err.Number = 0 Then
     If http.Status = 200 Then
-      ServerReady = (InStr(http.ResponseText, """apiVersion"":5") > 0)
+      ServerReady = (InStr(http.ResponseText, """apiVersion"":6") > 0)
     End If
   End If
   Err.Clear

@@ -491,6 +491,64 @@ function copyFileStream(src, dst, label = null) {
   }
 }
 
+const FAT32_SPLIT_PART_SIZE = 0xffff0000; // 4 GiB - 64 KiB (FAT32 max file size safe, 64 KiB aligned)
+
+/* Splits a large romfs.bin (> 4 GiB) into kaiHEN 20261201+ FAT32 split format:
+ * a directory named `romfs.bin` containing parts `00`, `01`, ..., `NN`. */
+function copyFileSplitFat32(src, dstDir, label = 'Splitting romfs.bin (FAT32)', partSize = FAT32_SPLIT_PART_SIZE) {
+  const totalBytes = fs.statSync(src).size;
+  if (totalBytes <= partSize) {
+    copyFileStream(src, dstDir, label);
+    return 1;
+  }
+  fs.rmSync(dstDir, {recursive: true, force: true});
+  fs.mkdirSync(dstDir, {recursive: true});
+  const totalParts = Math.ceil(totalBytes / partSize);
+  if (totalParts > 64) fail(`romfs.bin too large for FAT32 64-part split (${totalParts} parts needed).`);
+
+  const rfd = fs.openSync(src, 'r');
+  const buf = Buffer.alloc(4 * 1024 * 1024);
+  let copied = 0;
+  let lastReportAt = Date.now();
+  let lastPct = -1;
+  const t0 = lastReportAt;
+  console.log(`[KV_PROG] 0|${label}: 0.00 / ${(totalBytes / 1073741824).toFixed(2)} GB (${totalParts} parts)`);
+  try {
+    for (let part = 0; part < totalParts; part++) {
+      const partPath = path.join(dstDir, String(part).padStart(2, '0'));
+      const partLimit = Math.min(partSize, totalBytes - copied);
+      const wfd = fs.openSync(partPath, 'w');
+      let partWritten = 0;
+      try {
+        while (partWritten < partLimit) {
+          const toRead = Math.min(buf.length, partLimit - partWritten);
+          const n = fs.readSync(rfd, buf, 0, toRead, null);
+          if (n <= 0) break;
+          fs.writeSync(wfd, buf, 0, n);
+          partWritten += n;
+          copied += n;
+          const now = Date.now();
+          const pct = Math.min(100, Math.floor((copied / totalBytes) * 100));
+          if (pct >= lastPct + 2 || now - lastReportAt >= 1000 || copied === totalBytes) {
+            const elapsed = Math.max(0.1, (now - t0) / 1000);
+            const mbps = (copied / (1024 * 1024)) / elapsed;
+            const remSec = mbps > 0.1 ? Math.max(0, Math.round(((totalBytes - copied) / (1024 * 1024)) / mbps)) : 0;
+            const eta = remSec >= 60 ? `${Math.floor(remSec / 60)}m ${remSec % 60}s` : `${remSec}s`;
+            console.log(`[KV_PROG] ${pct}|${label} (${part + 1}/${totalParts}): ${(copied / 1073741824).toFixed(2)} / ${(totalBytes / 1073741824).toFixed(2)} GB · ${mbps.toFixed(0)} MB/s · ETA ${eta}`);
+            lastReportAt = now;
+            lastPct = pct;
+          }
+        }
+      } finally {
+        fs.closeSync(wfd);
+      }
+    }
+  } finally {
+    fs.closeSync(rfd);
+  }
+  return totalParts;
+}
+
 function copyDirRecursive(srcDir, dstDir) {
   fs.mkdirSync(dstDir, {recursive: true});
   for (const ent of fs.readdirSync(srcDir, {withFileTypes: true})) {
@@ -899,7 +957,7 @@ function resolveDestination({gameName, genFolder, outDir, sdDrive}) {
 
 /* Mode 1: Extract .nup -> exefs/ + romfs.bin + optional .ips32 patch
  * Automatically placed in <SD>:\ns2jb-modloader\sw2\<gameName>\ (or sw1\<gameName>\ for 01... packages). */
-function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch = true}) {
+function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch = true, splitFat32 = false}) {
   const {pyBin, pyArgs} = resolveWindowsNup();
   nupPath = stripQuotes(nupPath);
   outDir = stripQuotes(outDir);
@@ -977,11 +1035,21 @@ function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch
       extractBaseOnlyRomfs(nupFile, basePkg.index, updatePkg.index, baseOnlyTmp);
     }
     const romfsOut = path.join(finalOut, 'romfs.bin');
-    execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--update', mainRomfsDir, '--base-only', baseOnlyTmp, '--image', romfsOut, 'build'], {stdio: 'inherit', windowsHide: true});
+    const buildImgPath = splitFat32 ? path.join(tmpDir, 'romfs_full.bin') : romfsOut;
+    execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--update', mainRomfsDir, '--base-only', baseOnlyTmp, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true});
 
-    const romSize = fs.statSync(romfsOut).size;
+    const romSize = fs.statSync(buildImgPath).size;
+    let romLabel = `${(romSize / 1024 / 1024 / 1024).toFixed(2)} GB`;
+    if (splitFat32) {
+      if (romSize > FAT32_SPLIT_PART_SIZE) {
+        const parts = copyFileSplitFat32(buildImgPath, romfsOut, 'Splitting romfs.bin for FAT32');
+        romLabel += ` (${parts} FAT32 parts)`;
+      } else {
+        copyFileStream(buildImgPath, romfsOut, 'Copying romfs.bin');
+      }
+    }
     console.log(`\nREADY! Profile installed to:\n  ${finalOut}`);
-    console.log(`  exefs/: ${(copied.totalBytes / 1024 / 1024).toFixed(1)} MB (${copied.modules.length} NSO)  |  romfs.bin: ${(romSize / 1024 / 1024 / 1024).toFixed(2)} GB`);
+    console.log(`  exefs/: ${(copied.totalBytes / 1024 / 1024).toFixed(1)} MB (${copied.modules.length} NSO)  |  romfs.bin: ${romLabel}`);
     return finalOut;
   } catch (err) {
     try { fs.rmSync(finalOut, {recursive: true, force: true}); } catch {}
@@ -1060,7 +1128,7 @@ function inspectSw1Folder(folderPath) {
 
 /* Mode 2: Install unencrypted Switch 1 or Switch 2 exefs/ + romfs/ (or romfs.bin)
  * directly to <SD>:\ns2jb-modloader\sw1\<gameName>\ or <SD>:\ns2jb-modloader\sw2\<gameName>\ */
-function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, gameName, targetGen = 'sw1', outDir = null, sdDrive = null, packRomfs = true}) {
+function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, gameName, targetGen = 'sw1', outDir = null, sdDrive = null, packRomfs = true, splitFat32 = false}) {
   const {pyBin, pyArgs} = resolveWindowsNup();
   exefsPath = stripQuotes(exefsPath);
   romfsPath = stripQuotes(romfsPath);
@@ -1140,22 +1208,39 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
       if (!fs.existsSync(resolvedRom)) fail('RomFS path not found: ' + resolvedRom);
       const st = fs.statSync(resolvedRom);
       if (st.isFile()) {
-        console.log(`\n[2/2] Copying romfs.bin (${(st.size / 1024 / 1024 / 1024).toFixed(2)} GB) to SD...`);
-        copyFileStream(resolvedRom, path.join(finalOut, 'romfs.bin'), 'Copying romfs.bin');
+        if (splitFat32 && st.size > FAT32_SPLIT_PART_SIZE) {
+          console.log(`\n[2/2] Splitting romfs.bin (${(st.size / 1024 / 1024 / 1024).toFixed(2)} GB) for FAT32 onto SD...`);
+          const parts = copyFileSplitFat32(resolvedRom, path.join(finalOut, 'romfs.bin'), 'Splitting romfs.bin (FAT32)');
+          console.log(`      Split into ${parts} FAT32 parts inside romfs.bin/`);
+        } else {
+          console.log(`\n[2/2] Copying romfs.bin (${(st.size / 1024 / 1024 / 1024).toFixed(2)} GB) to SD...`);
+          copyFileStream(resolvedRom, path.join(finalOut, 'romfs.bin'), 'Copying romfs.bin');
+        }
       } else if (st.isDirectory()) {
         if (packRomfs) {
           console.log('\n[2/2] Packing loose romfs/ into romfs.bin directly on PC (fast load on Switch 2)...');
           const romfsOut = path.join(finalOut, 'romfs.bin');
+          const buildImgPath = splitFat32 ? path.join(tmpDir, 'romfs_full.bin') : romfsOut;
           try {
-            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--update', resolvedRom, '--base-only', emptyBase, '--image', romfsOut, 'build'], {stdio: 'inherit', windowsHide: true});
+            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--update', resolvedRom, '--base-only', emptyBase, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true});
           } catch (err) {
             if (err && err.code === 'ENOENT') {
               fail('Python 3.9+ is required to pack romfs/ on PC (install Python from python.org, or uncheck "Pack romfs/ on PC" to let KaiVesper pack it on Switch 2).');
             }
             throw err;
           }
-          const romSize = fs.statSync(romfsOut).size;
-          console.log(`      Built romfs.bin (${(romSize / 1024 / 1024 / 1024).toFixed(2)} GB)`);
+          const romSize = fs.statSync(buildImgPath).size;
+          if (splitFat32) {
+            if (romSize > FAT32_SPLIT_PART_SIZE) {
+              const parts = copyFileSplitFat32(buildImgPath, romfsOut, 'Splitting romfs.bin (FAT32)');
+              console.log(`      Built & split romfs.bin (${(romSize / 1024 / 1024 / 1024).toFixed(2)} GB, ${parts} FAT32 parts)`);
+            } else {
+              copyFileStream(buildImgPath, romfsOut, 'Copying romfs.bin');
+              console.log(`      Built romfs.bin (${(romSize / 1024 / 1024 / 1024).toFixed(2)} GB)`);
+            }
+          } else {
+            console.log(`      Built romfs.bin (${(romSize / 1024 / 1024 / 1024).toFixed(2)} GB)`);
+          }
         } else {
           console.log('\n[2/2] Copying loose romfs/ folder to SD (KaiVesper will auto-pack on first launch if needed)...');
           copyDirRecursive(resolvedRom, path.join(finalOut, 'romfs'));
@@ -1694,4 +1779,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = {resolveWindowsNup, nupEnv, prepareNup, prepareSw1, patchExistingSdGames, updateKaivesperNro, backupVesperSaves, inspectSw1Folder, detectAutoSdkPatches, bakeIps32IntoNso, VENV_DIR, DEFAULT_OUT_BASE};
+module.exports = {resolveWindowsNup, nupEnv, prepareNup, prepareSw1, patchExistingSdGames, updateKaivesperNro, backupVesperSaves, inspectSw1Folder, detectAutoSdkPatches, bakeIps32IntoNso, copyFileSplitFat32, VENV_DIR, DEFAULT_OUT_BASE};

@@ -122,7 +122,9 @@ function detectDrives() {
     const letter = String.fromCharCode(c);
     try {
       if (fs.existsSync(`${letter}:\\`)) {
-        const hasModloader = fs.existsSync(`${letter}:\\ns2jb-modloader`);
+        const hasModloader = fs.existsSync(`${letter}:\\ns2jb-modloader`) ||
+                             fs.existsSync(`${letter}:\\kaihen`) ||
+                             fs.existsSync(`${letter}:\\Nintendo`);
         drives.push({letter, hasModloader});
       }
     } catch {}
@@ -291,9 +293,9 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
   }
 
   if (info.nativeLfs && info.metaMerge) {
-    pushKaihenLog('info', `Detected KaiVesper-patched kaiHEN ${info.tag || '20261128.1'} (Built-in LayeredFS + meta.bin auto-merge + loose IPS — full compatibility!).`);
+    pushKaihenLog('info', `Detected KaiVesper-patched kaiHEN ${info.tag || '20261201.1'} (Built-in LayeredFS + meta.bin auto-merge + loose IPS — full compatibility!).`);
   } else if (info.nativeLfs) {
-    pushKaihenLog('info', `Detected stock kaiHEN ${info.tag || '20261128+'} with Built-in LayeredFS (Tip: use "Patch & Build kaiHEN" to enable meta.bin auto-merge for maximum compatibility).`);
+    pushKaihenLog('info', `Detected stock kaiHEN ${info.tag || '20261201+'} with Built-in LayeredFS (Tip: use "Patch & Build kaiHEN" to enable meta.bin auto-merge for maximum compatibility).`);
   } else if (!info.patched) {
     pushKaihenLog('info', 'Note: This looks like an older stock kaiHEN folder. Use "Patch & Build kaiHEN" or "Download Latest kaiHEN" for Hot-Swapping.');
   }
@@ -369,7 +371,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/ping' && req.method === 'GET') {
-      return sendJson(res, 200, {ok: true, apiVersion: 5});
+      return sendJson(res, 200, {ok: true, apiVersion: 6});
     }
 
     if (pathname === '/api/env' && req.method === 'GET') {
@@ -377,7 +379,7 @@ const server = http.createServer(async (req, res) => {
       const defaultKaihenInfo = inspectKaihenDir(DEFAULT_PATCHED_DIR);
       const defaultStockKaihenInfo = findLatestStockKaihenDir();
       return sendJson(res, 200, {
-        apiVersion: 5,
+        apiVersion: 6,
         node: process.version,
         python: py,
         nup,
@@ -457,6 +459,13 @@ const server = http.createServer(async (req, res) => {
       if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
       startWorker('kaihen-win.cjs', '--download-stock-json', body, 'kaihen-stock');
+      return sendJson(res, 200, {ok: true});
+    }
+
+    if (pathname === '/api/kaihen/install-sd' && req.method === 'POST') {
+      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      const body = await readBody(req);
+      startWorker('kaihen-win.cjs', '--install-sd-json', body, 'kaihen-install-sd');
       return sendJson(res, 200, {ok: true});
     }
 

@@ -94,6 +94,10 @@
             <input type="checkbox" id="auto-patch" checked />
             <span data-i18n-html="lblAutoPatch">Auto-patch SDK compatibility (<code>FinishStartupLogo</code> + <code>MountTemporaryStorage -&gt; RamDisk</code> + <code>meta.bin</code> — recommended)</span>
           </label>
+          <label class="check" style="margin-top:6px">
+            <input type="checkbox" id="nup-split-fat32" />
+            <span data-i18n-html="lblSplitFat32">Split <code>romfs.bin</code> into 4 GB parts for <strong>FAT32</strong> MicroSD (<code>kaiHEN 20261201+</code>)</span>
+          </label>
         </div>
       </div>
 
@@ -180,6 +184,10 @@
             <input type="checkbox" id="sw1-pack-romfs" checked />
             <span data-i18n-html="lblSw1PackRomfs">Pack loose <code>romfs/</code> into <code>romfs.bin</code> on PC (recommended — instant load on Switch 2)</span>
           </label>
+          <label class="check" style="margin-top:6px">
+            <input type="checkbox" id="sw1-split-fat32" />
+            <span data-i18n-html="lblSplitFat32">Split <code>romfs.bin</code> into 4 GB parts for <strong>FAT32</strong> MicroSD (<code>kaiHEN 20261201+</code>)</span>
+          </label>
         </div>
       </div>
 
@@ -195,18 +203,18 @@
     <!-- MODE 3: KAIHEN PATCH & LAUNCH -->
     <section class="card hidden" id="panel-kaihen">
       <div class="card-head">
-        <h2 data-i18n="khPatchTitle">1. Prepare kaiHEN 20261128.1 (Built-in LayeredFS + meta.bin)</h2>
+        <h2 data-i18n="khPatchTitle">1. Prepare kaiHEN 20261201.1 (LayeredFS + Civ VII Semi-Untethered)</h2>
         <span class="pill" id="pill-docker">Docker...</span>
       </div>
       <p class="hint" data-i18n-html="khPatchDesc">
-        <strong>Recommended:</strong> Click <strong>Patch &amp; Build kaiHEN</strong> to compile official <code>kaiHEN 20261128.1</code> with KaiVesper's <code>meta.bin</code> auto-merge &amp; loose-<code>exefs/</code> IPS support (maximum game compatibility). Or download stock <code>20261128.1</code> with zero Docker.
+        <strong>Recommended:</strong> Click <strong>Patch &amp; Build kaiHEN 20261201.1</strong> for <code>meta.bin</code> auto-merge, loose-<code>exefs/</code> IPS mods, Switch 1/S2E R-launch fix (PR #47), and Civ VII <code>bootstrap.bin</code>. Or download stock <code>20261201.1</code> with zero Docker (already includes native <code>romfs.replace</code> &amp; FAT32 split!).
       </p>
 
       <div class="grid">
         <div class="field full">
-          <label for="kh-stock-dir" data-i18n="lblKhStockDir">Stock kaiHEN folder (optional — leave blank to auto-download 20261128.1)</label>
+          <label for="kh-stock-dir" data-i18n="lblKhStockDir">Stock kaiHEN folder (optional — leave blank to auto-download 20261201.1)</label>
           <div class="row">
-            <input type="text" id="kh-stock-dir" data-i18n-placeholder="phKhStockDir" placeholder="Blank = auto-download official kaiHEN-20261128.1.zip" />
+            <input type="text" id="kh-stock-dir" data-i18n-placeholder="phKhStockDir" placeholder="Blank = auto-download official kaiHEN-20261201.1.zip" />
             <button class="btn ghost" id="btn-browse-kh-stock" data-i18n="btnBrowse">Browse...</button>
           </div>
         </div>
@@ -214,15 +222,15 @@
         <div class="field full">
           <label for="kh-out-dir" data-i18n="lblKhOutDir">Output patched kaiHEN folder (optional — blank = default)</label>
           <div class="row">
-            <input type="text" id="kh-out-dir" data-i18n-placeholder="phKhOutDir" placeholder="Blank = %USERPROFILE%\.kaivesper-prep\kaiHEN-20261128.1-kaivesper-patched" />
+            <input type="text" id="kh-out-dir" data-i18n-placeholder="phKhOutDir" placeholder="Blank = %USERPROFILE%\.kaivesper-prep\kaiHEN-20261201.1-kaivesper-patched" />
             <button class="btn ghost" id="btn-browse-kh-out" data-i18n="btnBrowse">Browse...</button>
           </div>
         </div>
       </div>
 
       <div class="actions">
-        <button class="btn primary" id="btn-kh-patch" data-i18n="btnKhPatch">Patch &amp; Build kaiHEN 20261128.1 (LFS + meta.bin)</button>
-        <button class="btn accent" id="btn-kh-download-stock" data-i18n="btnKhDownloadStock">Download Stock kaiHEN (Native LFS — No Docker)</button>
+        <button class="btn primary" id="btn-kh-patch" data-i18n="btnKhPatch">Patch &amp; Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)</button>
+        <button class="btn accent" id="btn-kh-download-stock" data-i18n="btnKhDownloadStock">Download Stock kaiHEN 20261201.1 (No Docker)</button>
         <button class="btn danger hidden" id="btn-kh-patch-stop" data-i18n="btnStop">Cancel</button>
         <button class="btn ghost hidden" id="btn-kh-open-out" data-i18n="btnOpenOut">Open output folder</button>
       </div>
@@ -230,58 +238,101 @@
       <hr class="divider" />
 
       <div class="card-head">
-        <h2 data-i18n="khLaunchTitle">2. Launch Patched kaiHEN (via WSL2)</h2>
+        <h2 data-i18n="khLaunchTitle">2. Launch or Install kaiHEN</h2>
         <span class="pill" id="pill-kh-run" data-i18n="khIdle">Idle</span>
       </div>
-      <p class="hint" data-i18n-html="khLaunchDesc">
-        Runs <code>ns2jb</code> (<code>hen.cjs</code>) through <strong>WSL2 + Node.js</strong> (auto-downloads <code>ns2jb</code> on first launch; needed because ns2jb uses Linux Unix sockets). Start with <strong>SmileBASIC</strong> open at its Direct-mode prompt on Switch 2.
-      </p>
 
       <div class="grid">
         <div class="field full">
           <label for="kh-launch-dir">
-            <span data-i18n="lblKhLaunchDir">Patched kaiHEN folder to launch</span>
+            <span data-i18n="lblKhLaunchDir">kaiHEN folder to launch / install</span>
             <span class="badge-inline hidden" id="kh-dir-badge"></span>
           </label>
           <div class="row">
-            <input type="text" id="kh-launch-dir" data-i18n-placeholder="phKhLaunchDir" placeholder="Auto-filled after Patch &amp; Build (or pick an existing patched kaiHEN folder)" />
+            <input type="text" id="kh-launch-dir" data-i18n-placeholder="phKhLaunchDir" placeholder="Auto-filled after Patch &amp; Build or Download (or pick an existing kaiHEN folder)" />
             <button class="btn ghost" id="btn-browse-kh-launch" data-i18n="btnBrowse">Browse...</button>
           </div>
         </div>
+      </div>
 
-        <div class="field">
-          <label for="kh-ip" data-i18n="lblKhIp">PC LAN IP (reachable by Switch 2)</label>
-          <select id="kh-ip"></select>
-        </div>
+      <div class="exploit-tabs" role="tablist">
+        <button class="exploit-tab active" id="btn-exploit-smilebasic" data-exploit="smilebasic" data-i18n="khExploitSmilebasic">SmileBASIC (PC / WSL2)</button>
+        <button class="exploit-tab" id="btn-exploit-civ" data-exploit="civ" data-i18n="khExploitCiv">Civilization VII (Semi-Untethered / SD)</button>
+      </div>
 
-        <div class="field">
-          <label for="kh-stdin" data-i18n="lblKhStdin">Send input to launcher (if prompted)</label>
-          <div class="row">
-            <input type="text" id="kh-stdin" data-i18n-placeholder="phKhStdin" placeholder="Optional stdin response..." />
-            <button class="btn ghost" id="btn-kh-send" data-i18n="btnSend">Send</button>
+      <!-- EXPLOIT PANE A: SMILEBASIC -->
+      <div class="exploit-pane" id="kh-pane-smilebasic">
+        <p class="hint" data-i18n-html="khSmilebasicDesc">
+          Runs <code>ns2jb</code> (<code>hen.cjs</code>) through <strong>WSL2 + Node.js</strong> (auto-downloads <code>ns2jb</code> on first launch). Open <strong>SmileBASIC</strong> in Direct mode on Switch 2 and enter the command shown below.
+        </p>
+
+        <div class="grid">
+          <div class="field">
+            <label for="kh-ip" data-i18n="lblKhIp">PC LAN IP (reachable by Switch 2)</label>
+            <select id="kh-ip"></select>
+          </div>
+
+          <div class="field">
+            <label for="kh-stdin" data-i18n="lblKhStdin">Send input to launcher (if prompted)</label>
+            <div class="row">
+              <input type="text" id="kh-stdin" data-i18n-placeholder="phKhStdin" placeholder="Optional stdin response..." />
+              <button class="btn ghost" id="btn-kh-send" data-i18n="btnSend">Send</button>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="actions">
-        <button class="btn success" id="btn-kh-launch" data-i18n="btnKhLaunch">Launch kaiHEN</button>
-        <button class="btn danger hidden" id="btn-kh-stop" data-i18n="btnKhStop">Stop kaiHEN</button>
-        <button class="btn small ghost" id="btn-kh-clear" data-i18n="btnClear">Clear</button>
-      </div>
-
-      <div class="cmd-banner hidden" id="kh-cmd-banner">
-        <div>
-          <div class="cmd-label" data-i18n="khCmdLabel">Type this in SmileBASIC (Direct mode) on Switch 2:</div>
-          <code class="cmd-code" id="kh-cmd-code"></code>
+        <div class="actions">
+          <button class="btn success" id="btn-kh-launch" data-i18n="btnKhLaunch">Launch kaiHEN (SmileBASIC)</button>
+          <button class="btn danger hidden" id="btn-kh-stop" data-i18n="btnKhStop">Stop kaiHEN</button>
+          <button class="btn small ghost" id="btn-kh-clear" data-i18n="btnClear">Clear</button>
         </div>
-        <button class="btn small primary" id="btn-kh-copy" data-i18n="btnCopy">Copy</button>
+
+        <div class="cmd-banner hidden" id="kh-cmd-banner">
+          <div>
+            <div class="cmd-label" data-i18n="khCmdLabel">Type this in SmileBASIC (Direct mode) on Switch 2:</div>
+            <code class="cmd-code" id="kh-cmd-code"></code>
+          </div>
+          <button class="btn small primary" id="btn-kh-copy" data-i18n="btnCopy">Copy</button>
+        </div>
+
+        <div class="success-banner hidden" id="kh-ready-banner" data-i18n-html="khReadyBanner">
+          <strong>kaiHEN Active!</strong> Quit SmileBASIC and launch a Switch 2 game while holding <strong>R</strong> (2nd launch opens <strong>hbmenu -&gt; KaiVesper</strong>). Keep this launcher running until SmileBASIC closes.
+        </div>
+
+        <pre class="log compact" id="kh-log-view" style="margin-top:12px">Click "Launch kaiHEN" to start ns2jb hen.cjs through WSL2.</pre>
       </div>
 
-      <div class="success-banner hidden" id="kh-ready-banner" data-i18n-html="khReadyBanner">
-        <strong>kaiHEN Active!</strong> Quit SmileBASIC and launch a Switch 2 game while holding <strong>R</strong> (2nd launch opens <strong>hbmenu -&gt; KaiVesper</strong>). Keep this launcher running until SmileBASIC closes.
-      </div>
+      <!-- EXPLOIT PANE B: CIVILIZATION VII SEMI-UNTETHERED -->
+      <div class="exploit-pane hidden" id="kh-pane-civ">
+        <p class="hint" data-i18n-html="khCivDesc">
+          Installs <code>/kaihen/bootstrap.bin</code>, <code>/kaihen/bin/</code>, <code>/kaihen/lib/</code>, <code>system.json</code>, and <code>/hbmenu.nro</code> directly to your MicroSD for <strong>Civ VII Semi-Untethered</strong> (zero PC / WSL2 needed at boot). Existing <code>kaihen.ini</code>, <code>plugins/</code>, <code>contents/</code>, and Civ marker files are safely preserved.
+        </p>
 
-      <pre class="log compact" id="kh-log-view" style="margin-top:12px">Click "Launch kaiHEN" to start ns2jb hen.cjs through WSL2.</pre>
+        <div class="grid">
+          <div class="field full">
+            <label for="kh-sd-drive" data-i18n="lblKhSdDrive">MicroSD Drive (for 1-Click Civ VII / SD Install)</label>
+            <div class="row">
+              <select id="kh-sd-drive"></select>
+              <button class="btn ghost small" id="btn-kh-refresh-drives" title="Refresh SD drives">&#x21bb;</button>
+            </div>
+          </div>
+
+          <div class="field full">
+            <label class="check">
+              <input type="checkbox" id="kh-civ-skipcheck" checked />
+              <span data-i18n-html="lblKhCivSkipCheck">Create <code>/kaihen/civswitchfs-skipcheck</code> (required for custom/patched kaiHEN with CivSwitchFS)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button class="btn primary" id="btn-kh-install-sd" data-i18n="btnKhInstallSd">Install kaiHEN to SD (Civ VII / Semi-Untethered)</button>
+        </div>
+
+        <div class="info-banner" style="margin-top:14px" data-i18n-html="khCivNextSteps">
+          <strong>First time with Civ VII?</strong> Make sure the <code>Civ-Autoloader</code> exploit save is installed in Civilization VII on your console, and click <strong>Update kaivesper.nro</strong> (top bar) if KaiVesper is not on your SD yet. Then eject the MicroSD, <strong>reboot Switch 2 once</strong>, and launch <strong>Civilization VII</strong>!
+        </div>
+      </div>
     </section>
 
     <section class="card">

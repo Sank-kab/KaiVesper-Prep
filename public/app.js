@@ -142,6 +142,7 @@ function renderJobState(st) {
   $('btn-backup-saves').disabled = running;
   $('btn-kh-download-stock').disabled = running;
   $('btn-kh-patch').disabled = running;
+  $('btn-kh-install-sd').disabled = running;
   $('btn-stop').classList.toggle('hidden', !running);
   $('btn-sw1-stop').classList.toggle('hidden', !running);
   $('btn-kh-patch-stop').classList.toggle('hidden', !running);
@@ -161,6 +162,8 @@ function renderJobState(st) {
     $('kh-launch-dir').value = lastOutput;
     inspectKaihenLaunchDir();
     toast(t(lastJobState.kind === 'kaihen-stock' ? 'toastKhStockDone' : 'toastKhPatchDone'));
+  } else if (prevStatus === 'running' && lastJobState.status === 'done' && lastJobState.kind === 'kaihen-install-sd') {
+    toast(t('toastKhInstallSdDone'));
   }
 }
 
@@ -256,6 +259,7 @@ function renderEnv(env) {
   const drives = (env.drives && env.drives.length) ? env.drives : (mtpDevices.length ? [] : [{letter: 'D', hasModloader: false}]);
   populateDriveSelect($('sd-drive'), drives, mtpDevices);
   populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
+  populateDriveSelect($('kh-sd-drive'), drives, []);
   populateIpSelect($('kh-ip'), env.lanIps || []);
 
   if (!$('kh-launch-dir').value.trim()) {
@@ -451,6 +455,27 @@ $('btn-kh-launch').addEventListener('click', async () => {
   } catch (e) { toast(e.message, true); }
 });
 
+$('btn-kh-install-sd').addEventListener('click', async () => {
+  const kaihenDir = $('kh-launch-dir').value.trim();
+  const sdDrive = $('kh-sd-drive').value;
+  if (!kaihenDir) return toast(t('toastKhMissingDir'), true);
+  if (!sdDrive) return toast(t('toastNoSdDrive'), true);
+  try {
+    logs = [];
+    lastOutput = null;
+    renderLogs();
+    await api('/api/kaihen/install-sd', {
+      method: 'POST',
+      body: JSON.stringify({
+        kaihenDir,
+        sdDrive,
+        createCivSkipCheck: $('kh-civ-skipcheck').checked
+      })
+    });
+    toast(t('toastKhInstallSdStarted'));
+  } catch (e) { toast(e.message, true); }
+});
+
 $('btn-kh-stop').addEventListener('click', () => {
   api('/api/kaihen/stop', {method: 'POST'}).catch(e => toast(e.message, true));
 });
@@ -506,7 +531,8 @@ $('btn-start').addEventListener('click', async () => {
         gameName,
         sdDrive: isSd ? $('sd-drive').value : null,
         outDir: isSd ? null : $('out-dir').value.trim(),
-        autoPatch: $('auto-patch').checked
+        autoPatch: $('auto-patch').checked,
+        splitFat32: $('nup-split-fat32').checked
       })
     });
     toast(t('toastStarted'));
@@ -534,7 +560,8 @@ $('btn-sw1-start').addEventListener('click', async () => {
         targetGen: $('sw1-gen').value,
         sdDrive: isSd ? $('sw1-sd-drive').value : null,
         outDir: isSd ? null : $('sw1-out-dir').value.trim(),
-        packRomfs: $('sw1-pack-romfs').checked
+        packRomfs: $('sw1-pack-romfs').checked,
+        splitFat32: $('sw1-split-fat32').checked
       })
     });
     toast(t('toastStarted'));
@@ -583,15 +610,36 @@ const refreshDrives = async () => {
     const drives = (res.drives && res.drives.length) ? res.drives : (mtpDevices.length ? [] : [{letter: 'D', hasModloader: false}]);
     populateDriveSelect($('sd-drive'), drives, mtpDevices);
     populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
+    populateDriveSelect($('kh-sd-drive'), drives, []);
     toast(t('toastDrivesRefreshed', {sd: (res.drives || []).length, mtp: mtpDevices.length}));
   } catch (e) { toast(e.message, true); }
 };
 $('btn-refresh-drives').addEventListener('click', refreshDrives);
 $('btn-sw1-refresh-drives').addEventListener('click', refreshDrives);
+$('btn-kh-refresh-drives').addEventListener('click', refreshDrives);
+
+let currentKhExploit = 'smilebasic';
+function setKhExploit(exploit) {
+  currentKhExploit = (exploit === 'civ') ? 'civ' : 'smilebasic';
+  try { localStorage.setItem('kvp_kh_exploit', currentKhExploit); } catch {}
+  const isCiv = currentKhExploit === 'civ';
+  $('btn-exploit-smilebasic').classList.toggle('active', !isCiv);
+  $('btn-exploit-civ').classList.toggle('active', isCiv);
+  $('kh-pane-smilebasic').classList.toggle('hidden', isCiv);
+  $('kh-pane-civ').classList.toggle('hidden', !isCiv);
+  $('pill-kh-run').classList.toggle('hidden', isCiv && lastKaihenState.status !== 'running' && !lastKaihenState.ready);
+}
+$('btn-exploit-smilebasic').addEventListener('click', () => setKhExploit('smilebasic'));
+$('btn-exploit-civ').addEventListener('click', () => setKhExploit('civ'));
+
+function getActiveSdDriveValue() {
+  if (!$('panel-kaihen').classList.contains('hidden')) return $('kh-sd-drive').value || '';
+  if (!$('panel-sw1').classList.contains('hidden')) return $('sw1-sd-drive').value || '';
+  return $('sd-drive').value || '';
+}
 
 $('btn-update-nro').addEventListener('click', async () => {
-  const activeSel = $('panel-sw1').classList.contains('hidden') ? $('sd-drive') : $('sw1-sd-drive');
-  const val = activeSel ? activeSel.value : '';
+  const val = getActiveSdDriveValue();
   if (!val) return toast(t('toastNoSdDrive'), true);
   try {
     logs = [];
@@ -604,8 +652,7 @@ $('btn-update-nro').addEventListener('click', async () => {
 });
 
 $('btn-backup-saves').addEventListener('click', async () => {
-  const activeSel = $('panel-sw1').classList.contains('hidden') ? $('sd-drive') : $('sw1-sd-drive');
-  const val = activeSel ? activeSel.value : '';
+  const val = getActiveSdDriveValue();
   if (!val) return toast(t('toastNoSdDrive'), true);
   try {
     logs = [];
@@ -642,4 +689,5 @@ ev.addEventListener('kaihen-state', e => renderKaihenState(JSON.parse(e.data)));
 ev.addEventListener('kaihen-log', e => { khLogs.push(JSON.parse(e.data)); if (khLogs.length > 500) khLogs.shift(); renderKhLogs(); });
 
 applyLanguage();
+setKhExploit((() => { try { return localStorage.getItem('kvp_kh_exploit') || 'smilebasic'; } catch { return 'smilebasic'; } })());
 refreshEnv().catch(e => toast(e.message, true));

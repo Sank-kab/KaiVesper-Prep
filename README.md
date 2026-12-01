@@ -30,10 +30,9 @@
 ---
 
 > [!IMPORTANT]
-> ### Upgrading to `kaiHEN 20261128.1` + `KaiVesper v0.4.0-beta` — Re-Patch Your Existing SD Games!
-> If you previously prepared games for older `kaiHEN` builds (`20261117.1`), **you must run 1-click `Patch Existing SD Games` again** (via MicroSD card reader or Switch 2 USB / OunceMTP):
-> - `kaiHEN 20261128.1` skips runtime IPS patching on ZBIC-compressed `exefs/sdk` modules. `Patch Existing SD Games` now **pre-bakes `FinishStartupLogo` and `MountTemporaryStorage -> RamDisk` directly into `exefs/sdk`** (including any games currently `ACTIVE` inside `/kaihen/contents/<TID>/`), without touching your multi-gigabyte `romfs.bin` files!
-> - In Tab 3 (**`kaiHEN (Patch & Launch)`**), click **`Patch & Build kaiHEN 20261128.1 (LFS + meta.bin)`** to compile `kaiHEN 20261128.1` with KaiVesper's **`meta.bin` auto-merge**, **`DirectRomfs`** instant whole-image `romfs.bin` mounting (no ~10,000-file / 6 MiB / 10s limit!), and **loose-`exefs/` IPS patch support**. Reboot your Switch 2 once before launching the new `kaiHEN`.
+> ### Upgrading to `kaiHEN 20261201.1` + `KaiVesper v0.5.0-beta`
+> - **Coming from `v0.3.x` (`kaiHEN 20261117.1`):** run 1-click **`Patch Existing SD Games`** (via MicroSD reader or Switch 2 USB / OunceMTP) to pre-bake `FinishStartupLogo` and `MountTemporaryStorage -> RamDisk` directly into `exefs/sdk` (including any games currently `ACTIVE` in `/kaihen/contents/<TID>/`) without touching `romfs.bin`.
+> - **Tab 3 (`kaiHEN (Patch & Launch)`):** click **`Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)`** to compile official `kaiHEN 20261201.1` with KaiVesper's **`meta.bin` auto-merge**, **loose-`exefs/` IPS support**, and **PR #47 Switch 1 / S2E R-launch fix** (alongside `20261201.1`'s native `romfs.replace`, `kaihen.ini`, and FAT32 split). Then pick **`SmileBASIC (PC / WSL2)`** or **`Civilization VII (Semi-Untethered / SD)`** right below! Reboot your Switch 2 once before booting the new `kaiHEN`.
 
 ---
 
@@ -41,16 +40,16 @@
 
 1. **Tab 1 — Extract `.nup` to MicroSD (`ExeFS + RomFS`):**
    - Automatically detects **Switch 2 (`04...`)** vs **Switch 1 (`01...`)** packages from Title ID.
-   - Extracts clean unencrypted `NSO0` executables into `exefs/` (skipping `main.npdm` while exporting only its 128-byte unsigned `META` header to `exefs/meta.bin` so patched `kaiHEN 20261128.1` / KaiVesper automatically merges `SystemResourceSize` and `MainThreadStackSize` into any Host's signed `main.npdm`).
+   - Extracts clean unencrypted `NSO0` executables into `exefs/` (skipping `main.npdm` while exporting only its 128-byte unsigned `META` header to `exefs/meta.bin` so patched `kaiHEN 20261201.1` / KaiVesper automatically merges `SystemResourceSize` and `MainThreadStackSize` into any Host's signed `main.npdm`).
    - **Universal SDK Auto-Patcher (`exefs_patches/<sdkBuildId>.ips32` + Pre-Baked `exefs/sdk`):**
      - **`FinishStartupLogo` micro-patch:** automatically detects games that never call `nn::oe::FinishStartupLogo()` and injects a PAC-safe tail-call so startup logos dismiss cleanly even on `Manual Logo` Hosts.
      - **`MountTemporaryStorage -> RamDisk` trampoline:** automatically redirects `nn::fs::MountTemporaryStorage` to a userland `nn::fs::MountRamDisk` buffer (16 MiB, with 4 MiB / `malloc` fallbacks — zero FS IPC, zero NACP `TemporaryStorageSize` required) so temporary saves work on any Host.
-     - **Direct `exefs/sdk` Baking (`bakeIps32IntoNso`):** decompresses ZBIC/LZ4 `exefs/sdk` and bakes the SDK compatibility patches straight into an uncompressed `NSO0`, guaranteeing full compatibility on **both** `kaiHEN 20261128.1+` Built-in LayeredFS and legacy `kaiHEN 20261117.1`.
-   - Merges Base + Update RomFS and packs a ready-to-load `romfs.bin` directly onto your MicroSD (`<SD>:\ns2jb-modloader\sw2\<name>\` or `sw1\<name>\`).
+     - **Direct `exefs/sdk` Baking (`bakeIps32IntoNso`):** decompresses ZBIC/LZ4 `exefs/sdk` and bakes the SDK compatibility patches straight into an uncompressed `NSO0`, guaranteeing full compatibility on **both** `kaiHEN 20261128.1+` / `20261201.1+` Built-in LayeredFS and legacy `kaiHEN 20261117.1`.
+   - Merges Base + Update RomFS and packs a ready-to-load `romfs.bin` directly onto your MicroSD (`<SD>:\ns2jb-modloader\sw2\<name>\` or `sw1\<name>\`), with an optional **FAT32 4 GB split (`romfs.bin/00`, `01`, …)** checkbox for `kaiHEN 20261201+` *(experimental — not yet tested on physical FAT32 microSD hardware)*.
 2. **Tab 2 — Install Unencrypted `ExeFS + RomFS` (`Switch 1` & `Switch 2` → MicroSD):**
    - Supports **both Switch 2 (`/sw2/`) and Switch 1 (`/sw1/`)** already-extracted unencrypted `exefs/` + `romfs/` (or `romfs.bin`) folders.
    - **Quick-Pick Auto-Detect:** select a parent game folder to auto-fill `exefs/`, `romfs/` (or `romfs.bin`), `exefs_patches/`, `sw1`/`sw2` generation, and profile name.
-   - Exports `exefs/meta.bin`, `icon.jpg`, and `vesper.info` (clean title, version, and `NPDM`/`NACP`/`SAC` Host compatibility metadata), applies and pre-bakes the universal SDK auto-patches (`FinishStartupLogo` + `MountTemporaryStorage -> RamDisk`), and optionally packs loose `romfs/` into `romfs.bin` on PC for instant loading on Switch 2.
+   - Exports `exefs/meta.bin`, `icon.jpg`, and `vesper.info` (clean title, version, and `NPDM`/`NACP`/`SAC` Host compatibility metadata), applies and pre-bakes the universal SDK auto-patches (`FinishStartupLogo` + `MountTemporaryStorage -> RamDisk`), optionally packs loose `romfs/` into `romfs.bin` on PC for instant loading on Switch 2, and optionally splits >4 GB images for FAT32 *(experimental — untested on physical FAT32)*.
 3. **1-Click `Patch Existing SD Games`, Direct USB / OunceMTP Tools & Live Progress Bar:**
    - **MicroSD Card Reader:** scans every game profile already on `<SD>:\ns2jb-modloader\` (`sw2/`, `sw1/`, `contents/`) **and** any currently `ACTIVE` game staged inside `<SD>:\kaihen\contents\<TID>\`, baking `FinishStartupLogo` + `MountTemporaryStorage -> RamDisk` into `exefs/sdk` and updating `exefs/meta.bin` / `vesper.info` **in place** — without re-extracting or re-copying multi-gigabyte `romfs.bin` images!
    - **Direct Switch 2 USB / OunceMTP:** automatically detects a connected Switch 2 running **OunceMTP** in the **MicroSD Drive** dropdown (`MTP: Nintendo Switch 2 (SD Card)`), with a **`↻` Refresh** button to detect newly plugged devices without reloading. Supports 1-click **`Patch Existing SD Games`**, **`Update kaivesper.nro`**, and **`Backup Saves`** directly over USB — **zero microSD removal required**! *(Note: multi-gigabyte `romfs.bin` transfers require a MicroSD card reader or local PC folder because OunceMTP has a file-size limit.)*
@@ -58,12 +57,15 @@
    - **1-Click `Update kaivesper.nro` & `Backup Saves` (top bar):** downloads the latest official `kaivesper.nro` release from GitHub directly to `/switch/kaivesper.nro` (SD or OunceMTP), and backs up `/vesper/saves/` to `%USERPROFILE%\.kaivesper-prep\save-backups\` with one click.
    - **Live Progress Bar:** displays real-time `%`, GB transferred, MB/s speed, and ETA during `romfs.bin` copy, RomFS packing, and MTP scanning.
 4. **Tab 3 — `kaiHEN (Patch & Launch)`:**
-   - **1-Click `Patch & Build kaiHEN 20261128.1 (LFS + meta.bin)` *(Recommended)*:** automatically downloads official `ouncebrew/kaihen` (`20261128.1`), applies KaiVesper's bundled patch (`patches/kaivesper-20261128.1-meta-merge.patch`), compiles `hen/main` inside Docker (`ounce-devkit:latest`, auto-built on first run if missing), and assembles `%USERPROFILE%\.kaivesper-prep\kaiHEN-20261128.1-kaivesper-patched` with:
+   - **1-Click `Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)` *(Recommended)*:** automatically downloads official `ouncebrew/kaihen` (`20261201.1`), applies KaiVesper's bundled patch (`patches/kaivesper-20261201.1-meta-merge.patch`), compiles `hen/main` inside Docker (`ounce-devkit:latest`, auto-built on first run if missing), and assembles `%USERPROFILE%\.kaivesper-prep\kaiHEN-20261201.1-kaivesper-patched` with:
      - **`exefs/meta.bin` Dynamic `main.npdm` Auto-Merge** (`SystemResourceSize` & `MainThreadStackSize` raised automatically while preserving Host's signed `ACID`/`ACI0`),
-     - **`DirectRomfs` Instant Whole-Image Mounting** (single 64-bit range `[0 .. romfs.bin)` for full-game replacements — `< 1 ms` launch prep, `~200 B` FS RAM, **unlimited files / multi-GB images**, while preserving normal RomFS composition for partial mods),
-     - **Loose-`exefs/` IPS Patch Support** (`.ips` / `.ips32` / `.pchtxt` mods apply to loose `exefs/` files as well).
-   - **1-Click `Download Stock kaiHEN (Native LFS — No Docker)`:** downloads the latest official stock `ouncebrew/kaihen` release (`20261128.1+`) with zero Docker required (auto-updates `ns2jb` for the `sdcard/` layout).
-   - **1-Click `Launch kaiHEN` (via WSL2):** automatically downloads/updates `ns2jb` (`hen.cjs` / `run.cjs`) and runs it cleanly via **WSL2 + Node.js** (required because `ns2jb` uses Linux Unix domain sockets `.sock`), with a **PC LAN IP selector**, live **SmileBASIC Direct-mode `V=START(...)` command banner** (+ Copy button), interactive **stdin** input, and an automatic **`kaiHEN Active!`** status indicator.
+     - **PR #47 Switch 1 / Switch 2 Edition R-launch fix** (recommended for Civ VII Semi-Untethered),
+     - **Loose-`exefs/` IPS Patch Support** (`.ips` / `.ips32` / `.pchtxt` mods apply to loose `exefs/` files as well),
+     - Plus `20261201.1`'s native **`romfs.replace`**, **`kaihen.ini`**, and **FAT32 split `romfs.bin/`**!
+   - **1-Click `Download Stock kaiHEN 20261201.1 (No Docker)`:** downloads official stock `ouncebrew/kaihen` (`20261201.1+`) with zero Docker required (already supports native `romfs.replace` & FAT32 split).
+   - **Dedicated Exploit Switcher — `SmileBASIC (PC / WSL2)` vs `Civilization VII (Semi-Untethered / SD)`:**
+     - **`SmileBASIC (PC / WSL2)`:** auto-downloads/updates `ns2jb` (`hen.cjs` / `run.cjs`) and runs it via **WSL2 + Node.js** with a **PC LAN IP selector**, live **`V=START(...)` command banner** (+ Copy), interactive **stdin**, and automatic **`kaiHEN Active!`** indicator.
+     - **`Civilization VII (Semi-Untethered / SD)`:** 1-click **`Install kaiHEN to SD`** copies `/kaihen/bootstrap.bin` (`Civ-Autoloader`), `/kaihen/bin/bootstrap.bin` (`CivSwitchFS-kaiHEN` v1.1/v4/v5/v6), `/kaihen/bin/*`, `/kaihen/lib/*`, `system.json`, `/hbmenu.nro`, and creates `/kaihen/civswitchfs-skipcheck` (and standard `/ns2jb-modloader/sw2/`, `/sw1/` folders on blank SDs) while safely preserving existing `kaihen.ini`, `plugins/`, and `contents/`. Zero PC/WSL2 required at boot!
 5. **6-Language Interface (English default):**
    - English, Italiano, Español, Français, Deutsch, 日本語 (persisted in browser storage).
 6. **Native Windows Ergonomics:**
@@ -78,7 +80,7 @@
 3. **WSL2 + Node.js inside WSL** *(only required for **`Launch kaiHEN`**)*
 4. **Docker** *(only required if you use **`Patch & Build kaiHEN`**; NOT required for `.nup`, `ExeFS + RomFS`, or **`Launch kaiHEN`**)* — either **Docker Desktop for Windows** (https://www.docker.com/products/docker-desktop/) or Docker running inside WSL2.
 
-> **Note:** An **exFAT-formatted microSD card** is required for games whose `romfs.bin` exceeds 4 GiB.
+> **Note:** An **exFAT-formatted microSD card** is strongly recommended for games whose `romfs.bin` exceeds 4 GiB. An optional **FAT32 4 GB split (`romfs.bin/00`, `01`, …)** mode for `kaiHEN 20261201+` is included as an **experimental** feature (not yet tested on physical FAT32 microSD hardware).
 
 ---
 
@@ -86,9 +88,11 @@
 
 1. Download or clone this repository and double-click **`Launch KaiVesper Prep.vbs`** (or `launch.bat`).
    - The launcher starts a local server on `127.0.0.1`, selects an available port, and opens the app window (Microsoft Edge app mode, or your default browser).
-2. **Patch & Launch `kaiHEN 20261128.1` (Tab 3 — `kaiHEN (Patch & Launch)`):**
-   - Click **`Patch & Build kaiHEN 20261128.1 (LFS + meta.bin)`** *(recommended — requires Docker)* to auto-download official `kaiHEN-20261128.1.zip` and build the KaiVesper-enhanced `kaiHEN` (`MetaMerge + DirectRomfs + LooseIPS`). Or click **`Download Stock kaiHEN`** if you don't have Docker.
-   - Once finished, the folder is auto-filled below! Select your **PC LAN IP**, open **SmileBASIC** in Direct mode on your Switch 2, click **`Launch kaiHEN`**, and enter the highlighted `V=START(...)` command on Switch 2.
+2. **Prepare `kaiHEN 20261201.1` (Tab 3 — `kaiHEN (Patch & Launch)`):**
+   - Click **`Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)`** *(recommended — requires Docker)* to auto-download official `kaiHEN-20261201.1.zip` and build the KaiVesper-enhanced `kaiHEN`. Or click **`Download Stock kaiHEN 20261201.1 (No Docker)`** if you don't have Docker.
+   - Then choose your exploit below:
+     - **SmileBASIC:** select your **PC LAN IP**, open **SmileBASIC** in Direct mode on Switch 2, click **`Launch kaiHEN (SmileBASIC)`**, and type the highlighted `V=START(...)` command.
+     - **Civilization VII (Semi-Untethered):** select your MicroSD drive and click **`Install kaiHEN to SD (Civ VII / Semi-Untethered)`** *(make sure the `Civ-Autoloader` / `CivSwitchFS-kaiHEN` exploit save is installed in Civ VII on your console; click **`Update kaivesper.nro`** in the top bar if KaiVesper is not on your SD yet)*.
 3. **Prepare or Re-Patch Games (Tab 1 or Tab 2):**
    - **Upgrading existing SD games:** select your MicroSD drive (or Switch 2 via OunceMTP) and click **`Patch Existing SD Games`** once so `FinishStartupLogo` and `MountTemporaryStorage -> RamDisk` are pre-baked into `exefs/sdk`.
    - **Extract `.nup`:** *(first time only)* click **`1-Click Install nup`** in the top bar (~30s), then pick a `.nup` file, confirm the profile name and MicroSD drive, and click **`Extract & Place on SD`**.
@@ -112,7 +116,7 @@
 
 - Bundles **[`a55uka/nup`](https://github.com/a55uka/nup)** (MIT) for unencrypted `.nup` extraction (with `zstandard` installed on demand in an isolated Python venv).
 - Bundles a WebAssembly ZBIC decoder (`lib/zbic.wasm`) built with **Zstandard (`zstd`, BSD-3-Clause / GPL-2.0)** and **WASI libc (MIT / Apache-2.0)**.
-- Downloads & patches **[`ouncebrew/kaihen`](https://github.com/ouncebrew/kaihen)** (GPL-2.0) using **[`ouncebrew/ounce-devkit`](https://github.com/ouncebrew/ounce-devkit)** and KaiVesper's bundled `20261128.1` LayeredFS compatibility patch (`patches/kaivesper-20261128.1-meta-merge.patch`).
+- Downloads & patches **[`ouncebrew/kaihen`](https://github.com/ouncebrew/kaihen)** (GPL-2.0) using **[`ouncebrew/ounce-devkit`](https://github.com/ouncebrew/ounce-devkit)** and KaiVesper's bundled `20261201.1` LayeredFS compatibility patch (`patches/kaivesper-20261201.1-meta-merge.patch`).
 - Launches patched `kaiHEN` (through WSL2) using **[`kurumuz/ns2jb`](https://gitlab.com/kurumuz/ns2jb)** (`hen.cjs` / `run.cjs`).
 
 ## License
