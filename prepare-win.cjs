@@ -1674,25 +1674,52 @@ async function updateKaivesperNro({sdDrive = null, mtpPath = null, localFile = n
       console.log(`Using local build: ${path.resolve(localFile)}`);
     } else {
       console.log('Checking latest KaiVesper release on GitHub (Sank-kab/KaiVesper)...');
-      const res = await fetch('https://api.github.com/repos/Sank-kab/KaiVesper/releases', {
-        headers: {'User-Agent': 'KaiVesper-Prep', Accept: 'application/vnd.github+json'}
-      });
-      if (!res.ok) fail(`GitHub API error: HTTP ${res.status}`);
-      const releases = await res.json();
-      let asset = null;
+      let downloadUrl = null;
       let tag = '';
-      for (const rel of (Array.isArray(releases) ? releases : [])) {
-        if (rel.draft) continue;
-        const found = (rel.assets || []).find(a => a.name && a.name.toLowerCase() === 'kaivesper.nro');
-        if (found && found.browser_download_url) {
-          asset = found;
-          tag = rel.tag_name || 'latest';
-          break;
+      let expectedSize = 0;
+
+      // Primary: releases.atom (instant, zero REST /releases indexing lag & zero 60/hr API rate limit)
+      try {
+        const atomRes = await fetch('https://github.com/Sank-kab/KaiVesper/releases.atom', {
+          headers: {'User-Agent': 'KaiVesper-Prep'}
+        });
+        if (atomRes.ok) {
+          const xml = await atomRes.text();
+          const m = xml.match(/<link[^>]+href="https:\/\/github\.com\/Sank-kab\/KaiVesper\/releases\/tag\/([^"]+)"/);
+          if (m && m[1]) {
+            const candidateTag = decodeURIComponent(m[1].trim());
+            const candidateUrl = `https://github.com/Sank-kab/KaiVesper/releases/download/${encodeURIComponent(candidateTag)}/kaivesper.nro`;
+            const head = await fetch(candidateUrl, {method: 'HEAD', headers: {'User-Agent': 'KaiVesper-Prep'}});
+            if (head.ok) {
+              tag = candidateTag;
+              downloadUrl = candidateUrl;
+              expectedSize = Number(head.headers.get('content-length') || 0);
+            }
+          }
+        }
+      } catch {}
+
+      // Fallback: GitHub REST API
+      if (!downloadUrl) {
+        const res = await fetch('https://api.github.com/repos/Sank-kab/KaiVesper/releases', {
+          headers: {'User-Agent': 'KaiVesper-Prep', Accept: 'application/vnd.github+json'}
+        });
+        if (!res.ok) fail(`GitHub API error: HTTP ${res.status}`);
+        const releases = await res.json();
+        for (const rel of (Array.isArray(releases) ? releases : [])) {
+          if (rel.draft) continue;
+          const found = (rel.assets || []).find(a => a.name && a.name.toLowerCase() === 'kaivesper.nro');
+          if (found && found.browser_download_url) {
+            downloadUrl = found.browser_download_url;
+            tag = rel.tag_name || 'latest';
+            expectedSize = Number(found.size || 0);
+            break;
+          }
         }
       }
-      if (!asset) fail('Could not find a kaivesper.nro release asset on GitHub.');
-      console.log(`Downloading KaiVesper ${tag} (${(asset.size / 1024).toFixed(0)} KB)...`);
-      const dl = await fetch(asset.browser_download_url, {headers: {'User-Agent': 'KaiVesper-Prep'}});
+      if (!downloadUrl) fail('Could not find a kaivesper.nro release asset on GitHub.');
+      console.log(`Downloading KaiVesper ${tag}${expectedSize ? ` (${(expectedSize / 1024).toFixed(0)} KB)` : ''}...`);
+      const dl = await fetch(downloadUrl, {headers: {'User-Agent': 'KaiVesper-Prep'}});
       if (!dl.ok) fail(`Download failed: HTTP ${dl.status}`);
       const buf = Buffer.from(await dl.arrayBuffer());
       fs.writeFileSync(tmpNro, buf);
