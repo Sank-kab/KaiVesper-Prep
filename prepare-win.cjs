@@ -988,8 +988,12 @@ function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch
   if (!fs.existsSync(nupFile)) fail('NUP file not found: ' + nupFile);
 
   const pkgs = parseNupPackages(nupFile);
-  const basePkg = pkgs.find(p => p.kind === 'base') || pkgs[0];
-  const updatePkg = pkgs.find(p => p.kind === 'update') || null;
+  // Multi-program Switch 2 Edition .nup containers may include both program0 (01...) and
+  // native Switch 2 program1 (04...); prefer native 04... base/update packages when present.
+  const sw2CodePkgs = pkgs.filter(p => (p.kind === 'base' || p.kind === 'update') && p.titleId.startsWith('04'));
+  const pool = sw2CodePkgs.length ? sw2CodePkgs : pkgs;
+  const basePkg = pool.find(p => p.kind === 'base') || pkgs.find(p => p.kind === 'base') || pool[0];
+  const updatePkg = pool.find(p => p.kind === 'update') || null;
   const codePkg = updatePkg || basePkg;
   const isSw1 = codePkg.titleId.startsWith('01');
   const genFolder = isSw1 ? 'sw1' : 'sw2';

@@ -89,7 +89,7 @@ index ed06c9f..a5dd6cb 100644
  extern LayeredFs::CodeFsBindingTable* layeredfsCodeFsBindings
      __attribute__((visibility("hidden")));
  // FS functions, from HEN's profile of the FS image (codefs_entry.S).
-@@ -129,6 +131,183 @@ CodeFsDirectoryMethods directoryMethods() {
+@@ -129,6 +131,190 @@ CodeFsDirectoryMethods directoryMethods() {
      };
  }
  
@@ -244,6 +244,13 @@ index ed06c9f..a5dd6cb 100644
 +        storeLe32(merged_header + 0x1C, target_stk);
 +        changed = true;
 +    }
++    const uint32_t final_sys = loadLe32(merged_header + 0x14);
++    const uint8_t target_opt = static_cast<uint8_t>(target_meta[0x0C] & 0x30u);
++    if (final_sys > 0 && (target_opt & ~merged_header[0x0C]) != 0) {
++        merged_header[0x0C] =
++            static_cast<uint8_t>(merged_header[0x0C] | target_opt);
++        changed = true;
++    }
 +    if (!changed) return;
 +
 +    const FsBlockMethods blocks = fsBlockMethods();
@@ -273,7 +280,7 @@ index ed06c9f..a5dd6cb 100644
  } // namespace
  } // namespace LayeredFs
  
-@@ -224,12 +403,18 @@ extern "C" uint32_t layeredfsOpenCodeFsFile(
+@@ -224,12 +410,18 @@ extern "C" uint32_t layeredfsOpenCodeFsFile(
          __atomic_store_n(&slot->open_lock, 0, __ATOMIC_RELEASE);
      }
      if (selected) {
