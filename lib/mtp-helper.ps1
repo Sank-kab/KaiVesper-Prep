@@ -314,21 +314,249 @@ if ($Action -eq 'pulltree') {
 
 if ($Action -eq 'push') {
   if (-not (Test-Path -LiteralPath $SrcFile)) { throw "Source file not found: $SrcFile" }
-  $destMtp = Navigate-RelFolder $storageFolder $RelPath $true
-  $srcDir = Split-Path -Parent $SrcFile
-  $srcName = Split-Path -Leaf $SrcFile
-  $srcSh = $sh.NameSpace($srcDir)
-  $srcItem = $srcSh.ParseName($srcName)
-  if (-not $srcItem) { throw "Failed to resolve source file for Shell copy: $SrcFile" }
 
-  $destMtp.CopyHere($srcItem, 20) # FOF_SILENT | FOF_NOCONFIRMATION
-  for ($i = 0; $i -lt 60; $i++) {
-    Start-Sleep -Milliseconds 150
-    if (Find-ChildItem $destMtp $srcName) { break }
-  }
-  if (-not (Find-ChildItem $destMtp $srcName)) {
-    throw "Failed to verify uploaded file on MTP: $RelPath/$srcName"
-  }
+  # Windows Shell CopyHere/IFileOperation silently aborts on MTP/WPD for non-media files (.nro, sdk, .ips32)
+  # and skips overwriting existing files when FOF_SILENT is set.
+  # Use native Windows Portable Devices (WPD) COM API (IPortableDeviceContent) directly!
+  $csCode = @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+public static class MtpWpdPush {
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROPERTYKEY {
+        public Guid fmtid;
+        public uint pid;
+        public PROPERTYKEY(string g, uint p) { fmtid = new Guid(g); pid = p; }
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    struct PROPVARIANT {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr ptrVal;
+    }
+
+    [ComImport, Guid("6848f6f2-3155-4f86-b6f5-263eeeab3143"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPortableDeviceValues {
+        void GetCount(out uint pcelt);
+        void GetAt(uint index, ref PROPERTYKEY pKey, out PROPVARIANT pValue);
+        void SetValue(ref PROPERTYKEY key, ref PROPVARIANT pValue);
+        void GetValue(ref PROPERTYKEY key, out PROPVARIANT pValue);
+        void SetStringValue(ref PROPERTYKEY key, [MarshalAs(UnmanagedType.LPWStr)] string Value);
+        void GetStringValue(ref PROPERTYKEY key, [MarshalAs(UnmanagedType.LPWStr)] out string pValue);
+        void SetUnsignedIntegerValue(ref PROPERTYKEY key, uint Value);
+        void GetUnsignedIntegerValue(ref PROPERTYKEY key, out uint pValue);
+        void SetSignedIntegerValue(ref PROPERTYKEY key, int Value);
+        void GetSignedIntegerValue(ref PROPERTYKEY key, out int pValue);
+        void SetUnsignedLargeIntegerValue(ref PROPERTYKEY key, ulong Value);
+        void GetUnsignedLargeIntegerValue(ref PROPERTYKEY key, out ulong pValue);
+        void SetSignedLargeIntegerValue(ref PROPERTYKEY key, long Value);
+        void GetSignedLargeIntegerValue(ref PROPERTYKEY key, out long pValue);
+        void SetFloatValue(ref PROPERTYKEY key, float Value);
+        void GetFloatValue(ref PROPERTYKEY key, out float pValue);
+        void SetErrorValue(ref PROPERTYKEY key, int Value);
+        void GetErrorValue(ref PROPERTYKEY key, out int pValue);
+        void SetKeyValue(ref PROPERTYKEY key, ref PROPERTYKEY Value);
+        void GetKeyValue(ref PROPERTYKEY key, out PROPERTYKEY pValue);
+        void SetBoolValue(ref PROPERTYKEY key, int Value);
+        void GetBoolValue(ref PROPERTYKEY key, out int pValue);
+        void SetIUnknownValue(ref PROPERTYKEY key, [MarshalAs(UnmanagedType.IUnknown)] object pValue);
+        void GetIUnknownValue(ref PROPERTYKEY key, [MarshalAs(UnmanagedType.IUnknown)] out object ppValue);
+        void SetGuidValue(ref PROPERTYKEY key, ref Guid Value);
+        void GetGuidValue(ref PROPERTYKEY key, out Guid pValue);
+        void SetBufferValue(ref PROPERTYKEY key, IntPtr pValue, uint cbValue);
+        void GetBufferValue(ref PROPERTYKEY key, out IntPtr ppValue, out uint pcbValue);
+        void SetIPortableDeviceValuesValue(ref PROPERTYKEY key, IPortableDeviceValues pValue);
+        void GetIPortableDeviceValuesValue(ref PROPERTYKEY key, out IPortableDeviceValues ppValue);
+    }
+
+    [ComImport, Guid("89b2e422-4f1b-4316-bcef-a44afea83eb3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPortableDevicePropVariantCollection {
+        void GetCount(out uint pcElems);
+        void GetAt(uint dwIndex, out PROPVARIANT pValue);
+        void Add(ref PROPVARIANT pValue);
+        void GetType(out ushort pvt);
+        void ChangeType(ushort vt);
+        void Clear();
+        void RemoveAt(uint dwIndex);
+    }
+
+    [ComImport, Guid("10ece955-cf41-4728-bfa0-41eedf1bbf19"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IEnumPortableDeviceObjectIDs {
+        [PreserveSig]
+        int Next(uint cObjects, [Out, MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr, SizeParamIndex = 0)] string[] pObjIDs, out uint pcFetched);
+        void Skip(uint cObjects);
+        void Reset();
+        void Clone(out IEnumPortableDeviceObjectIDs ppEnum);
+        void Cancel();
+    }
+
+    [ComImport, Guid("7f6d695c-03df-4439-a809-59266beee3a6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPortableDeviceProperties {
+        void GetSupportedProperties([MarshalAs(UnmanagedType.LPWStr)] string pszObjectID, out IntPtr ppKeys);
+        void GetPropertyAttributes([MarshalAs(UnmanagedType.LPWStr)] string pszObjectID, ref PROPERTYKEY Key, out IPortableDeviceValues ppAttributes);
+        void GetValues([MarshalAs(UnmanagedType.LPWStr)] string pszObjectID, IntPtr pKeys, out IPortableDeviceValues ppValues);
+    }
+
+    [ComImport, Guid("6a96ed84-7c73-4480-9938-bf5af477d426"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPortableDeviceContent {
+        void EnumObjects(uint dwFlags, [MarshalAs(UnmanagedType.LPWStr)] string pszParentObjectID, IPortableDeviceValues pFilter, out IEnumPortableDeviceObjectIDs ppEnum);
+        void Properties(out IPortableDeviceProperties ppProperties);
+        void Transfer(out IntPtr ppResources);
+        void CreateObjectWithPropertiesOnly(IPortableDeviceValues pValues, [MarshalAs(UnmanagedType.LPWStr)] out string ppszObjectID);
+        void CreateObjectWithPropertiesAndData(IPortableDeviceValues pValues, out IStream ppData, ref uint pdwOptimalWriteBufferSize, [MarshalAs(UnmanagedType.LPWStr)] ref string ppszCookie);
+        void Delete(uint dwOptions, IPortableDevicePropVariantCollection pObjectIDs, out IPortableDevicePropVariantCollection ppResults);
+    }
+
+    [ComImport, Guid("625e2df8-6392-4cf0-9ad1-3cfa5f17775c"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPortableDevice {
+        void Open([MarshalAs(UnmanagedType.LPWStr)] string pszPnPDeviceID, IPortableDeviceValues pClientInfo);
+        void SendCommand(uint dwFlags, IPortableDeviceValues pParameters, out IPortableDeviceValues ppResults);
+        void Content(out IPortableDeviceContent ppContent);
+    }
+
+    [ComImport, Guid("a1567595-4c2f-4574-a6fa-ecef917b9a40"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPortableDeviceManager {
+        void GetDevices([In, Out, MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] pPnPDeviceIDs, ref uint pcPnPDeviceIDs);
+    }
+
+    static readonly PROPERTYKEY WPD_OBJECT_PARENT_ID = new PROPERTYKEY("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 3);
+    static readonly PROPERTYKEY WPD_OBJECT_NAME = new PROPERTYKEY("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 4);
+    static readonly PROPERTYKEY WPD_OBJECT_FORMAT = new PROPERTYKEY("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 6);
+    static readonly PROPERTYKEY WPD_OBJECT_CONTENT_TYPE = new PROPERTYKEY("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 7);
+    static readonly PROPERTYKEY WPD_OBJECT_SIZE = new PROPERTYKEY("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 11);
+    static readonly PROPERTYKEY WPD_OBJECT_ORIGINAL_FILE_NAME = new PROPERTYKEY("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 12);
+    static readonly Guid WPD_CONTENT_TYPE_FOLDER = new Guid("27E2E392-A111-48E0-AB0C-E17709705F83");
+    static readonly Guid WPD_CONTENT_TYPE_GENERIC_FILE = new Guid("0085E0A6-8D34-45D7-BC5C-447E59C73D48");
+    static readonly Guid WPD_OBJECT_FORMAT_UNSPECIFIED = new Guid("30000000-AE6C-4804-98BA-C57B46965FE7");
+
+    static IPortableDeviceValues NewValues() {
+        return (IPortableDeviceValues)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("0c15d503-d017-47ce-9016-7b3f978721cc")));
+    }
+
+    static string PickDeviceId(string shellStoragePath) {
+        var mgr = (IPortableDeviceManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("0af10cec-2ecd-4b92-9581-34f6ae0637f3")));
+        uint count = 0;
+        mgr.GetDevices(null, ref count);
+        if (count == 0) throw new Exception("No WPD/MTP device connected.");
+        string[] devs = new string[count];
+        mgr.GetDevices(devs, ref count);
+        if (count == 1) return devs[0];
+        string lowerHint = (shellStoragePath ?? "").ToLowerInvariant();
+        foreach (string d in devs) {
+            string ld = (d ?? "").ToLowerInvariant();
+            if (ld.Contains("vid_057e") && lowerHint.Contains("vid_057e")) return d;
+            if (ld.Contains("ounce-mtp")) return d;
+        }
+        return devs[0];
+    }
+
+    static string FindChildByName(IPortableDeviceContent content, IPortableDeviceProperties props, string parentId, string wantedName) {
+        IEnumPortableDeviceObjectIDs en;
+        content.EnumObjects(0, parentId, null, out en);
+        string[] ids = new string[64];
+        while (true) {
+            uint fetched = 0;
+            int hr = en.Next(64, ids, out fetched);
+            if (fetched == 0) break;
+            for (int i = 0; i < fetched; i++) {
+                IPortableDeviceValues vals;
+                props.GetValues(ids[i], IntPtr.Zero, out vals);
+                string nm = null;
+                try { var k = WPD_OBJECT_ORIGINAL_FILE_NAME; vals.GetStringValue(ref k, out nm); } catch {}
+                if (string.IsNullOrEmpty(nm)) {
+                    try { var k = WPD_OBJECT_NAME; vals.GetStringValue(ref k, out nm); } catch {}
+                }
+                if (nm != null && nm.Equals(wantedName, StringComparison.OrdinalIgnoreCase)) return ids[i];
+            }
+            if (hr != 0) break;
+        }
+        return null;
+    }
+
+    public static void Upload(string shellStoragePath, string relPath, string localFile) {
+        string pnpId = PickDeviceId(shellStoragePath);
+        IPortableDevice dev = (IPortableDevice)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("f7c0039a-4762-488a-b4b3-760ef9a1ba9b")));
+        dev.Open(pnpId, NewValues());
+        IPortableDeviceContent content;
+        dev.Content(out content);
+        IPortableDeviceProperties props;
+        content.Properties(out props);
+
+        IEnumPortableDeviceObjectIDs stEn;
+        content.EnumObjects(0, "DEVICE", null, out stEn);
+        string[] stIds = new string[8];
+        uint stFetched = 0;
+        stEn.Next(8, stIds, out stFetched);
+        if (stFetched == 0) throw new Exception("No WPD storage found on MTP device.");
+        string curId = stIds[0];
+
+        foreach (string seg in (relPath ?? "").Split(new[] {'/', '\\'}, StringSplitOptions.RemoveEmptyEntries)) {
+            string nextId = FindChildByName(content, props, curId, seg);
+            if (nextId == null) {
+                IPortableDeviceValues fvals = NewValues();
+                var kp = WPD_OBJECT_PARENT_ID; fvals.SetStringValue(ref kp, curId);
+                var kn = WPD_OBJECT_NAME; fvals.SetStringValue(ref kn, seg);
+                var ko = WPD_OBJECT_ORIGINAL_FILE_NAME; fvals.SetStringValue(ref ko, seg);
+                var kc = WPD_OBJECT_CONTENT_TYPE; Guid g = WPD_CONTENT_TYPE_FOLDER; fvals.SetGuidValue(ref kc, ref g);
+                content.CreateObjectWithPropertiesOnly(fvals, out nextId);
+            }
+            curId = nextId;
+        }
+
+        string fileName = Path.GetFileName(localFile);
+        string existingId = FindChildByName(content, props, curId, fileName);
+        if (existingId != null) {
+            var col = (IPortableDevicePropVariantCollection)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("08a99e2f-6d6d-4b80-af5a-baf2bcbe4cb9")));
+            PROPVARIANT pv = new PROPVARIANT();
+            pv.vt = 31; // VT_LPWSTR
+            pv.ptrVal = Marshal.StringToCoTaskMemUni(existingId);
+            col.Add(ref pv);
+            Marshal.FreeCoTaskMem(pv.ptrVal);
+            IPortableDevicePropVariantCollection res;
+            content.Delete(0, col, out res);
+        }
+
+        FileInfo fi = new FileInfo(localFile);
+        IPortableDeviceValues vals = NewValues();
+        var kParent = WPD_OBJECT_PARENT_ID; vals.SetStringValue(ref kParent, curId);
+        var kSize = WPD_OBJECT_SIZE; vals.SetUnsignedLargeIntegerValue(ref kSize, (ulong)fi.Length);
+        var kOrig = WPD_OBJECT_ORIGINAL_FILE_NAME; vals.SetStringValue(ref kOrig, fileName);
+        var kName = WPD_OBJECT_NAME; vals.SetStringValue(ref kName, fileName);
+        var kType = WPD_OBJECT_CONTENT_TYPE; Guid gFile = WPD_CONTENT_TYPE_GENERIC_FILE; vals.SetGuidValue(ref kType, ref gFile);
+        var kFmt = WPD_OBJECT_FORMAT; Guid gFmt = WPD_OBJECT_FORMAT_UNSPECIFIED; vals.SetGuidValue(ref kFmt, ref gFmt);
+
+        IStream outStream;
+        uint bufSize = 0;
+        string cookie = null;
+        content.CreateObjectWithPropertiesAndData(vals, out outStream, ref bufSize, ref cookie);
+        int chunkSz = (bufSize > 0 && bufSize <= 4 * 1024 * 1024) ? (int)bufSize : 262144;
+        byte[] buf = new byte[chunkSz];
+        long total = 0;
+        using (FileStream fs = File.OpenRead(localFile)) {
+            int n;
+            while ((n = fs.Read(buf, 0, buf.Length)) > 0) {
+                IntPtr written = Marshal.AllocCoTaskMem(4);
+                try {
+                    outStream.Write(buf, n, written);
+                    total += Marshal.ReadInt32(written);
+                } finally {
+                    Marshal.FreeCoTaskMem(written);
+                }
+            }
+        }
+        outStream.Commit(0);
+        Marshal.ReleaseComObject(outStream);
+        if (total != fi.Length) {
+            throw new Exception(string.Format("Short MTP write for {0}: wrote {1} / {2} bytes", fileName, total, fi.Length));
+        }
+    }
+}
+'@
+  Add-Type -TypeDefinition $csCode -Language CSharp
+  [MtpWpdPush]::Upload($StoragePath, $RelPath, $SrcFile)
   Write-Output 'OK'
   exit 0
 }
