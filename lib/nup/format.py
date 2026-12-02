@@ -50,9 +50,9 @@ KIND_NAMES: Final = {
     KIND_SYSTEM: "system",
 }
 
-# Meta TLV types (SPEC §5)
+# Meta TLV types (SPEC §5: 0x0001..0x000A)
 class TVL(IntEnum):
-    NPDM = 0
+    NPDM = 0x0001
     NACP = auto()
     ICON = auto()
     DISPLAY_VERSION = auto()

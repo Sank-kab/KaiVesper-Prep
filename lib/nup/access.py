@@ -132,9 +132,10 @@ def extract_tree(
     dir_index: int,
     progress: Callable[[int, NodeRef], None] | None = None,
 ) -> int:
-    """Extract a directory subtree to dest. Returns number of files written."""
+    """Extract a directory subtree to dest (streaming for large files). Returns number of files written."""
     n = 0
     os.makedirs(dest, exist_ok=True)
+    dctx = None
     stack = [(dir_index, dest)]
     while stack:
         di, dpath = stack.pop()
@@ -144,9 +145,32 @@ def extract_tree(
             if child.is_dir:
                 stack.append((child.index, cpath))
             else:
-                data = r.read_file(child.index)
+                _, size, _, eoff, esz, codec = r.files[child.index]
                 with open(cpath, "wb") as fh:
-                    fh.write(data)
+                    if size == 0:
+                        pass
+                    elif codec == F.CODEC_RAW:
+                        pos = 0
+                        while pos < esz:
+                            chunk = min(4 * 1024 * 1024, esz - pos)
+                            fh.write(r._mm[eoff + pos:eoff + pos + chunk])
+                            pos += chunk
+                    elif codec == F.CODEC_ZSTD:
+                        if dctx is None:
+                            import zstandard
+                            dctx = zstandard.ZstdDecompressor()
+                        mv = memoryview(r._mm)[eoff:eoff + esz]
+                        try:
+                            with dctx.stream_reader(mv) as reader:
+                                while True:
+                                    buf = reader.read(4 * 1024 * 1024)
+                                    if not buf:
+                                        break
+                                    fh.write(buf)
+                        finally:
+                            mv.release()
+                    else:
+                        fh.write(r.read_file(child.index))
                 n += 1
                 if progress:
                     progress(n, child)

@@ -907,6 +907,7 @@ function extractBaseOnlyRomfs(nupFile, baseIdx, updateIdx, destDir) {
   const {pyBin, pyArgs} = resolveWindowsNup();
   const py = `
 import sys, pathlib
+from nup import format as F
 from nup.read import NupReader
 from nup.access import iter_children
 nup_file, base_idx, upd_idx, dest = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), pathlib.Path(sys.argv[4])
@@ -928,16 +929,36 @@ with NupReader(nup_file) as r:
     base_files = walk_romfs(r, r.packages[base_idx].romfs_dir)
     base_only = [(rel, fi) for rel, fi in base_files.items() if rel not in upd_files]
     print(f'Base-only files to merge: {len(base_only)}', flush=True)
+    dctx = None
     for rel, fi in base_only:
         out = dest / rel
         out.parent.mkdir(parents=True, exist_ok=True)
-        _, off, size, _, _ = r.files[fi]
+        _, size, _, eoff, esz, codec = r.files[fi]
         with out.open('wb') as f:
-            pos = 0
-            while pos < size:
-                chunk = min(4 * 1024 * 1024, size - pos)
-                f.write(r._mm[off + pos:off + pos + chunk])
-                pos += chunk
+            if size == 0:
+                pass
+            elif codec == F.CODEC_RAW:
+                pos = 0
+                while pos < esz:
+                    chunk = min(4 * 1024 * 1024, esz - pos)
+                    f.write(r._mm[eoff + pos:eoff + pos + chunk])
+                    pos += chunk
+            elif codec == F.CODEC_ZSTD:
+                if dctx is None:
+                    import zstandard
+                    dctx = zstandard.ZstdDecompressor()
+                mv = memoryview(r._mm)[eoff:eoff + esz]
+                try:
+                    with dctx.stream_reader(mv) as reader:
+                        while True:
+                            buf = reader.read(4 * 1024 * 1024)
+                            if not buf:
+                                break
+                            f.write(buf)
+                finally:
+                    mv.release()
+            else:
+                raise F.NupError(f'unknown codec {codec}')
 `;
   execFileSync(pyBin, [...pyArgs, '-c', py, nupFile, String(baseIdx), String(updateIdx), destDir], {
     stdio: 'inherit', windowsHide: true, env: nupEnv()
