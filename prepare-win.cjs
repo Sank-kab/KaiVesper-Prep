@@ -2078,23 +2078,40 @@ function backupVesperSaves({sdDrive = null, mtpPath = null, outDir = null}) {
   const destDir = path.join(baseOut, `vesper-saves-${stamp}`);
 
   if (hasMtp) {
-    console.log('Backing up KaiVesper isolated saves (/vesper/saves) from Switch 2 over MTP...');
+    console.log('Backing up KaiVesper saves (/vesper/sd_saves + /vesper/saves) from Switch 2 over MTP...');
     fs.mkdirSync(destDir, {recursive: true});
-    const res = pullMtpTree(String(mtpPath).trim(), 'vesper/saves', destDir);
-    if (res === 'MISSING') {
+    const sdOut = path.join(destDir, 'sd_saves');
+    const lgOut = path.join(destDir, 'saves');
+    fs.mkdirSync(sdOut, {recursive: true});
+    fs.mkdirSync(lgOut, {recursive: true});
+    const resSd = pullMtpTree(String(mtpPath).trim(), 'vesper/sd_saves', sdOut);
+    const resLg = pullMtpTree(String(mtpPath).trim(), 'vesper/saves', lgOut);
+    if (resSd === 'MISSING') { try { fs.rmSync(sdOut, {recursive: true, force: true}); } catch {} }
+    if (resLg === 'MISSING') { try { fs.rmSync(lgOut, {recursive: true, force: true}); } catch {} }
+    if (resSd === 'MISSING' && resLg === 'MISSING') {
       try { fs.rmSync(destDir, {recursive: true, force: true}); } catch {}
-      fail('No /vesper/saves/ folder found on Switch 2 yet (enable Auto Save-Swap in KaiVesper first).');
+      fail('No /vesper/sd_saves/ or /vesper/saves/ folder found on Switch 2 yet.');
     }
   } else {
+    const srcSd = `${letter}:\\vesper\\sd_saves`;
     const srcSaves = `${letter}:\\vesper\\saves`;
-    if (!fs.existsSync(srcSaves)) {
-      fail(`No save backups found on MicroSD: ${srcSaves}`);
+    const hasSd = fs.existsSync(srcSd);
+    const hasLg = fs.existsSync(srcSaves);
+    if (!hasSd && !hasLg) {
+      fail(`No save folders found on MicroSD (${srcSd} or ${srcSaves}).`);
     }
-    console.log(`Backing up KaiVesper isolated saves from ${srcSaves}...`);
-    copyDirRecursive(srcSaves, destDir);
-    const hostsCfg = `${letter}:\\vesper\\hosts.cfg`;
-    if (fs.existsSync(hostsCfg)) {
-      fs.copyFileSync(hostsCfg, path.join(destDir, 'hosts.cfg'));
+    fs.mkdirSync(destDir, {recursive: true});
+    if (hasSd) {
+      console.log(`Backing up SD Direct Saves from ${srcSd}...`);
+      copyDirRecursive(srcSd, path.join(destDir, 'sd_saves'));
+    }
+    if (hasLg) {
+      console.log(`Backing up legacy isolated saves from ${srcSaves}...`);
+      copyDirRecursive(srcSaves, path.join(destDir, 'saves'));
+    }
+    for (const cfg of ['hosts.cfg', 'options.cfg']) {
+      const cfgPath = `${letter}:\\vesper\\${cfg}`;
+      if (fs.existsSync(cfgPath)) fs.copyFileSync(cfgPath, path.join(destDir, cfg));
     }
   }
 
