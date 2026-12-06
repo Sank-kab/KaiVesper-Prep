@@ -1,6 +1,6 @@
 # KaiVesper Prep
 
-**Windows Native `.nup`, Unencrypted `ExeFS / RomFS` & `kaiHEN` Patch/Launch Tool** — by **sank-kab**
+**Windows Native `.nup`, Unencrypted `ExeFS / RomFS` & `kaiHEN` Patch/Launch Tool** — by **sank-kab** *(v0.6.0-beta)*
 
 > [!CAUTION]
 > ### Anti-Piracy & Legal Disclaimer
@@ -30,9 +30,8 @@
 ---
 
 > [!IMPORTANT]
-> ### Upgrading to `kaiHEN 20261201.1` + `KaiVesper v0.6.0-beta`
-> - **Coming from `v0.5.x` or `v0.3.x`:** run 1-click **`Patch Existing SD Games`** (via MicroSD reader or Switch 2 USB / OunceMTP) to pre-bake `FinishStartupLogo` (including dynamic NRO-loading games), `MountTemporaryStorage -> RamDisk`, `MountCacheStorage -> RamDisk`, and BTI-safe `ProfanityFilter` bypass directly into `exefs/sdk` (including any games currently `ACTIVE` in `/kaihen/contents/<TID>/`) without touching `romfs.bin`.
-> - **Tab 3 (`kaiHEN (Patch & Launch)`):** click **`Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)`** to compile official `kaiHEN 20261201.1` with KaiVesper's updated **`meta.bin` auto-merge** (`RemoteMemorySize`, `SystemResourceSize`, `MainThreadStackSize`, `EnableAliasRegionExtraSize`, 32-bit SW1 flags), **loose-`exefs/` IPS support**, and **PR #47 Switch 1 / S2E R-launch fix** (alongside `20261201.1`'s native `romfs.replace`, `kaihen.ini`, and FAT32 split). Then pick **`SmileBASIC (PC / WSL2)`** or **`Civilization VII (Semi-Untethered / SD)`** right below! Reboot your Switch 2 once before booting the new `kaiHEN`.
+> ### Upgrading to `v0.6.0-beta` (`kaiHEN 20261201.1` + `KaiVesper v0.6.0-beta`)
+> Coming from `v0.5.x`, `v0.4.x`, or `v0.3.x`? Your existing games and saves are preserved — follow the 6-step guide in **[How to Upgrade from Older Versions](#how-to-upgrade-from-older-versions-v05x--v04x--v03x)** below before launching games.
 
 ---
 
@@ -86,6 +85,31 @@
 
 ---
 
+## How to Upgrade from Older Versions (`v0.5.x` / `v0.4.x` / `v0.3.x`)
+
+Follow these steps in order for a smooth upgrade (your existing games and saves are preserved):
+
+1. **(Optional safety step) Back up your saves:**
+   - Click **`Backup Saves`** in the top bar of **KaiVesper-Prep** (works over MicroSD reader or USB MTP) to keep a copy of `sdmc:/vesper/saves/` on your PC.
+2. **Update KaiVesper-Prep (Windows) & `kaivesper.nro`:**
+   - Download the latest **[KaiVesper-Prep](../../releases)** release (`v0.6.0-beta`) and extract it (or `git pull` if cloned).
+   - Click 1-click **`Update kaivesper.nro`** in the top bar (works over MicroSD reader or USB MTP), or manually copy `kaivesper.nro` from **[KaiVesper Releases](https://github.com/Sank-kab/KaiVesper/releases)** to `SD:/switch/kaivesper.nro`.
+3. **Rebuild patched `kaiHEN 20261201.1` (recommended):**
+   - Open the **`kaiHEN (Patch & Launch)`** tab and click **`Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)`** so you get the updated `meta.bin` auto-merge (`RemoteMemorySize`, `SystemResourceSize`, `MainThreadStackSize`, `EnableAliasRegionExtraSize`, and 32-bit SW1 flags).
+   - If you use **Civ VII (Semi-Untethered)**, click **`Install kaiHEN to SD`** to update the files on your microSD.
+   - **Reboot your Switch 2 once** before launching the new `kaiHEN` if an older `kaiHEN` was running since last boot.
+4. **Re-patch existing SD games (1-click, fast, does NOT touch `romfs.bin`):**
+   - Select your **MicroSD drive** (or your Switch 2 connected over USB **OunceMTP / `kai-mtp`**) and click **`Patch Existing SD Games`**.
+   - This updates `exefs/sdk` in place with `MountCacheStorage -> RamDisk`, BTI-safe `ProfanityFilter(ngc-bypass)`, and dynamic NRO `FinishStartupLogo` patches, and refreshes `meta.bin` / `vesper.info`.
+5. **Check your Hosts in KaiVesper (`SW1` / `SW2` / `S2E`):**
+   - Open **KaiVesper** on Switch 2 → **`Hosts`** tab (`[R]`).
+   - Make sure you have a **native `SW2` Host** selected for standard Switch 2 games, an **`S2E` Host** selected if you run Switch 2 Edition profiles, and an **`SW1` Host** for Switch 1 games. *(If you previously had an S2E title saved in the `SW2` slot, KaiVesper automatically moves it into the `S2E` slot.)*
+6. **Launch your games — legacy saves migrate automatically:**
+   - With **SD Direct Saves** enabled (default), the first time you load an existing game KaiVesper automatically copies your old save from `sdmc:/vesper/saves/` into `sdmc:/vesper/sd_saves/<game>/<uid>/` and safely restores `_stock` on your Host's NAND if an older swap was active.
+   - If you prefer the old NAND save-swap behavior, you can toggle **SD Direct Saves** OFF anytime in **Saves & System**.
+
+---
+
 ## Quick Start
 
 1. Download or clone this repository and double-click **`Launch KaiVesper Prep.vbs`** (or `launch.bat`).
@@ -96,7 +120,7 @@
      - **SmileBASIC:** select your **PC LAN IP**, open **SmileBASIC** in Direct mode on Switch 2, click **`Launch kaiHEN (SmileBASIC)`**, and type the highlighted `V=START(...)` command.
      - **Civilization VII (Semi-Untethered):** select your MicroSD drive and click **`Install kaiHEN to SD (Civ VII / Semi-Untethered)`** *(make sure the `Civ-Autoloader` / `CivSwitchFS-kaiHEN` exploit save is installed in Civ VII on your console; click **`Update kaivesper.nro`** in the top bar if KaiVesper is not on your SD yet)*.
 3. **Prepare or Re-Patch Games (Tab 1 or Tab 2):**
-   - **Upgrading existing SD games:** select your MicroSD drive (or Switch 2 via OunceMTP) and click **`Patch Existing SD Games`** once so `FinishStartupLogo` and `MountTemporaryStorage -> RamDisk` are pre-baked into `exefs/sdk`.
+   - **Upgrading existing SD games:** select your MicroSD drive (or Switch 2 via OunceMTP / `kai-mtp`) and click **`Patch Existing SD Games`** once so `FinishStartupLogo`, `MountTemporaryStorage -> RamDisk`, `MountCacheStorage -> RamDisk`, and `ProfanityFilter` bypass are pre-baked into `exefs/sdk`.
    - **Extract `.nup`:** *(first time only)* click **`1-Click Install nup`** in the top bar (~30s), then pick a `.nup` file, confirm the profile name and MicroSD drive, and click **`Extract & Place on SD`**.
    - **ExeFS + RomFS (SW1 / SW2):** choose **Switch 2** or **Switch 1**, click **`Pick Folder...`** on your unencrypted game folder (or pick `exefs/` and `romfs/` individually), and click **`Install ExeFS + RomFS to SD`**.
 4. Safely eject your MicroSD card, insert it into your Switch 2, open **KaiVesper** in hbmenu, pick your Host in the **Hosts** tab (**`Auto Logo (Best)`** recommended), and load your game from **Games**!
