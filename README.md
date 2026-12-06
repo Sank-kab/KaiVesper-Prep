@@ -2,6 +2,13 @@
 
 **Windows Native `.nup`, Unencrypted `ExeFS / RomFS` & `kaiHEN` Patch/Launch Tool** — by **sank-kab** *(v0.6.0-beta)*
 
+> [!TIP]
+> ### New to KaiVesper? Start Here — Complete Step-by-Step Beginner's Guide!
+> First time setting up **KaiVesper-Prep**, `kaiHEN`, Switch 2 Hosts (`SW1` / `SW2` / `S2E`), **SD Direct Saves**, Mods, or USB MTP?
+> 👉 **[Read GUIDE.md — Complete Beginner's Tutorial](GUIDE.md)**
+
+---
+
 > [!CAUTION]
 > ### Anti-Piracy & Legal Disclaimer
 > **KaiVesper Prep does NOT support, facilitate, or condone software piracy.**
