@@ -50,6 +50,8 @@ def scan(root):
                 raise ValueError(f"Symlink directory: {p}")
             dirs.add(f"{rel_dir}/{name}".lstrip("/"))
         for name in names:
+            if name in (".listing", ".DS_Store", "Thumbs.db"):
+                continue
             p = Path(current) / name
             if not p.is_file() or p.is_symlink():
                 raise ValueError(f"Unsupported file: {p}")
@@ -57,14 +59,14 @@ def scan(root):
     return dirs, files
 
 
-def make_plan(update, base):
+def make_plan(update, base, allow_overlap=False):
     ud, uf = scan(update)
     bd, bf = scan(base)
     overlap = uf.keys() & bf.keys()
-    if overlap:
+    if overlap and not allow_overlap:
         raise ValueError(f"Base-only tree overlaps update: {len(overlap)} paths")
     dirs = sorted(ud | bd)
-    files = dict(sorted((uf | bf).items()))
+    files = dict(sorted((bf | uf).items()))
     if any(len(p.encode("utf-8")) > 4096 for p in files):
         raise ValueError("Path exceeds 4096 bytes")
     return dirs, files
@@ -154,8 +156,8 @@ def tables(dirs, files, sizes, offsets):
     )
 
 
-def build(update, base, output, expect_files):
-    dirs, files = make_plan(update, base)
+def build(update, base, output, expect_files, allow_overlap=False):
+    dirs, files = make_plan(update, base, allow_overlap=allow_overlap)
     if expect_files is not None and len(files) != expect_files:
         raise ValueError(f"Expected {expect_files} files, found {len(files)}")
     sizes = {p: src.stat().st_size for p, src in files.items()}
@@ -269,8 +271,8 @@ def sha_range(f, size):
     return h.digest()
 
 
-def verify(update, base, image):
-    _, source = make_plan(update, base)
+def verify(update, base, image, allow_overlap=False):
+    _, source = make_plan(update, base, allow_overlap=allow_overlap)
     entries = image_files(image)
     if source.keys() != entries.keys():
         raise ValueError(
@@ -305,6 +307,8 @@ def main():
     ap.add_argument("--expect-files", type=int)
     ap.add_argument("--exact-update", action="store_true",
                     help="Treat --update as the exact RomFS root (do not descend into a child 'romfs' subdir)")
+    ap.add_argument("--allow-overlap", action="store_true",
+                    help="Allow --update files to override overlapping --base-only files (base+update merge)")
     a = ap.parse_args()
     update = a.update.expanduser()
     if not a.exact_update and (update / "romfs").is_dir():
@@ -312,9 +316,9 @@ def main():
     base = a.base_only.expanduser()
     image = a.image.expanduser()
     if a.action == "build":
-        build(update, base, image, a.expect_files)
+        build(update, base, image, a.expect_files, allow_overlap=a.allow_overlap)
     else:
-        verify(update, base, image)
+        verify(update, base, image, allow_overlap=a.allow_overlap)
 
 
 if __name__ == "__main__":

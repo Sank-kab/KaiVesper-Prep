@@ -11,6 +11,8 @@ let lastJobState = {status: 'idle', kind: null, lastOutput: null};
 let lastKaihenState = {status: 'idle', ready: false, smileBasicCmd: null};
 let lastKaihenDirInfo = null;
 let sw1PatchesDir = null;
+let sw1BaseRomfsPath = null;
+let sw1DlcDir = null;
 
 function t(key, vars = {}) {
   const dict = window.KVP_I18N[lang] || window.KVP_I18N.en;
@@ -335,7 +337,14 @@ $('btn-browse-sw1-parent').addEventListener('click', async () => {
     $('sw1-name').value = info.suggestedName || '';
     if (info.detectedGen) $('sw1-gen').value = info.detectedGen;
     sw1PatchesDir = info.patchesDir || null;
-    toast(t('toastSw1Detected') + (info.detectedGen ? ` (${info.detectedGen.toUpperCase()})` : ''));
+    sw1BaseRomfsPath = info.baseRomfsPath || null;
+    sw1DlcDir = info.dlcDir || null;
+    const extra = [
+      info.detectedGen ? info.detectedGen.toUpperCase() : null,
+      info.layout === 'switch2-edition' ? 'S2E' : (info.layout === 'base-updates' ? 'Base+Upd' : null),
+      info.dlcDir ? '+DLC' : null
+    ].filter(Boolean).join(' ');
+    toast(t('toastSw1Detected') + (extra ? ` (${extra})` : ''));
   } catch (e) { toast(e.message, true); }
 });
 
@@ -371,8 +380,8 @@ $('btn-browse-sw1-romfs-file').addEventListener('click', async () => {
   } catch (e) { toast(e.message, true); }
 });
 
-$('sw1-exefs').addEventListener('input', () => { sw1PatchesDir = null; });
-$('sw1-romfs').addEventListener('input', () => { sw1PatchesDir = null; });
+$('sw1-exefs').addEventListener('input', () => { sw1PatchesDir = null; sw1BaseRomfsPath = null; sw1DlcDir = null; });
+$('sw1-romfs').addEventListener('input', () => { sw1PatchesDir = null; sw1BaseRomfsPath = null; sw1DlcDir = null; });
 
 $('btn-browse-sw1-out').addEventListener('click', async () => {
   try {
@@ -555,6 +564,8 @@ $('btn-sw1-start').addEventListener('click', async () => {
       body: JSON.stringify({
         exefsPath: exefsPath || null,
         romfsPath: romfsPath || null,
+        baseRomfsPath: sw1BaseRomfsPath,
+        dlcDir: sw1DlcDir,
         patchesDir: sw1PatchesDir,
         gameName,
         targetGen: $('sw1-gen').value,

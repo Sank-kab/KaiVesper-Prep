@@ -431,6 +431,7 @@ public static class MtpWpdPush {
     static readonly Guid WPD_CONTENT_TYPE_FOLDER = new Guid("27E2E392-A111-48E0-AB0C-E17709705F83");
     static readonly Guid WPD_CONTENT_TYPE_GENERIC_FILE = new Guid("0085E0A6-8D34-45D7-BC5C-447E59C73D48");
     static readonly Guid WPD_OBJECT_FORMAT_UNSPECIFIED = new Guid("30000000-AE6C-4804-98BA-C57B46965FE7");
+    static readonly Guid WPD_OBJECT_FORMAT_ASSOCIATION = new Guid("30010000-AE6C-4804-98BA-C57B46965FE7");
 
     static IPortableDeviceValues NewValues() {
         return (IPortableDeviceValues)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("0c15d503-d017-47ce-9016-7b3f978721cc")));
@@ -451,6 +452,37 @@ public static class MtpWpdPush {
             if (ld.Contains("ounce-mtp")) return d;
         }
         return devs[0];
+    }
+
+    static bool IsFolderObject(IPortableDeviceProperties props, string objId) {
+        try {
+            IPortableDeviceValues vals;
+            props.GetValues(objId, IntPtr.Zero, out vals);
+            Guid ct;
+            var kc = WPD_OBJECT_CONTENT_TYPE;
+            vals.GetGuidValue(ref kc, out ct);
+            if (ct == WPD_CONTENT_TYPE_FOLDER) return true;
+        } catch {}
+        try {
+            IPortableDeviceValues vals;
+            props.GetValues(objId, IntPtr.Zero, out vals);
+            Guid fmt;
+            var kf = WPD_OBJECT_FORMAT;
+            vals.GetGuidValue(ref kf, out fmt);
+            if (fmt == WPD_OBJECT_FORMAT_ASSOCIATION) return true;
+        } catch {}
+        return false;
+    }
+
+    static void DeleteObjectById(IPortableDeviceContent content, string objId) {
+        var col = (IPortableDevicePropVariantCollection)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("08a99e2f-6d6d-4b80-af5a-baf2bcbe4cb9")));
+        PROPVARIANT pv = new PROPVARIANT();
+        pv.vt = 31; // VT_LPWSTR
+        pv.ptrVal = Marshal.StringToCoTaskMemUni(objId);
+        col.Add(ref pv);
+        Marshal.FreeCoTaskMem(pv.ptrVal);
+        IPortableDevicePropVariantCollection res;
+        content.Delete(0, col, out res);
     }
 
     static string FindChildByName(IPortableDeviceContent content, IPortableDeviceProperties props, string parentId, string wantedName) {
@@ -487,21 +519,49 @@ public static class MtpWpdPush {
 
         IEnumPortableDeviceObjectIDs stEn;
         content.EnumObjects(0, "DEVICE", null, out stEn);
-        string[] stIds = new string[8];
+        string[] stIds = new string[16];
         uint stFetched = 0;
-        stEn.Next(8, stIds, out stFetched);
+        stEn.Next(16, stIds, out stFetched);
         if (stFetched == 0) throw new Exception("No WPD storage found on MTP device.");
         string curId = stIds[0];
+        // Match the exact storage ID from shellStoragePath (e.g. "SID-{10001,,...}" -> "s10001")
+        // so multi-storage MTP servers (e.g. OunceMTP exposing SD + virtual/NAND) never target the wrong store!
+        string wantedSid = null;
+        if (!string.IsNullOrEmpty(shellStoragePath)) {
+            int sidIdx = shellStoragePath.IndexOf("SID-{", StringComparison.OrdinalIgnoreCase);
+            if (sidIdx >= 0) {
+                int commaIdx = shellStoragePath.IndexOf(',', sidIdx + 5);
+                if (commaIdx > sidIdx + 5) {
+                    wantedSid = shellStoragePath.Substring(sidIdx + 5, commaIdx - (sidIdx + 5)).Trim();
+                }
+            }
+        }
+        if (!string.IsNullOrEmpty(wantedSid)) {
+            for (int i = 0; i < stFetched; i++) {
+                if (stIds[i] != null && stIds[i].IndexOf(wantedSid, StringComparison.OrdinalIgnoreCase) >= 0) {
+                    curId = stIds[i];
+                    break;
+                }
+            }
+        }
 
         foreach (string seg in (relPath ?? "").Split(new[] {'/', '\\'}, StringSplitOptions.RemoveEmptyEntries)) {
             string nextId = FindChildByName(content, props, curId, seg);
+            if (nextId != null && !IsFolderObject(props, nextId)) {
+                // Clean up bogus non-folder object with same name (e.g. from older WPD mkdir without ASSOCIATION format)
+                DeleteObjectById(content, nextId);
+                nextId = null;
+            }
             if (nextId == null) {
                 IPortableDeviceValues fvals = NewValues();
                 var kp = WPD_OBJECT_PARENT_ID; fvals.SetStringValue(ref kp, curId);
                 var kn = WPD_OBJECT_NAME; fvals.SetStringValue(ref kn, seg);
                 var ko = WPD_OBJECT_ORIGINAL_FILE_NAME; fvals.SetStringValue(ref ko, seg);
                 var kc = WPD_OBJECT_CONTENT_TYPE; Guid g = WPD_CONTENT_TYPE_FOLDER; fvals.SetGuidValue(ref kc, ref g);
+                var kf = WPD_OBJECT_FORMAT; Guid gf = WPD_OBJECT_FORMAT_ASSOCIATION; fvals.SetGuidValue(ref kf, ref gf);
                 content.CreateObjectWithPropertiesOnly(fvals, out nextId);
+                string resolved = FindChildByName(content, props, curId, seg);
+                if (!string.IsNullOrEmpty(resolved)) nextId = resolved;
             }
             curId = nextId;
         }
@@ -509,14 +569,7 @@ public static class MtpWpdPush {
         string fileName = Path.GetFileName(localFile);
         string existingId = FindChildByName(content, props, curId, fileName);
         if (existingId != null) {
-            var col = (IPortableDevicePropVariantCollection)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("08a99e2f-6d6d-4b80-af5a-baf2bcbe4cb9")));
-            PROPVARIANT pv = new PROPVARIANT();
-            pv.vt = 31; // VT_LPWSTR
-            pv.ptrVal = Marshal.StringToCoTaskMemUni(existingId);
-            col.Add(ref pv);
-            Marshal.FreeCoTaskMem(pv.ptrVal);
-            IPortableDevicePropVariantCollection res;
-            content.Delete(0, col, out res);
+            DeleteObjectById(content, existingId);
         }
 
         FileInfo fi = new FileInfo(localFile);
@@ -556,7 +609,13 @@ public static class MtpWpdPush {
 }
 '@
   Add-Type -TypeDefinition $csCode -Language CSharp
-  [MtpWpdPush]::Upload($StoragePath, $RelPath, $SrcFile)
+  try {
+    [MtpWpdPush]::Upload($StoragePath, $RelPath, $SrcFile)
+  } catch {
+    # Fallback: ensure parent folder exists via Shell NewFolder (handles MTP servers rejecting WPD mkdir), then retry upload
+    Navigate-RelFolder $storageFolder $RelPath $true | Out-Null
+    [MtpWpdPush]::Upload($StoragePath, $RelPath, $SrcFile)
+  }
   Write-Output 'OK'
   exit 0
 }

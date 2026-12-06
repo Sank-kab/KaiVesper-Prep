@@ -25,7 +25,12 @@ function fail(msg) { throw new Error(msg); }
 function stripQuotes(s) { return String(s || '').trim().replace(/^["']+|["']+$/g, '').trim(); }
 
 function nupEnv() {
-  return {...process.env, PYTHONPATH: LIB_DIR + (process.env.PYTHONPATH ? path.delimiter + process.env.PYTHONPATH : '')};
+  return {
+    ...process.env,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONPATH: LIB_DIR + (process.env.PYTHONPATH ? path.delimiter + process.env.PYTHONPATH : '')
+  };
 }
 
 function resolveWindowsNup() {
@@ -238,8 +243,10 @@ function buildIps32(records) {
 }
 
 /* Scans exefs/ (main, subsdk*, sdk) and generates a combined IPS32 micro-patch for sdk when needed:
- *  1) Stubs nn::fs::MountTemporaryStorage -> mov w0,#0; ret (avoids crash on Hosts without temp storage).
- *  2) Tail-calls nn::oe::FinishStartupLogo from an imported nn::oe init hook when the game itself does not
+ *  1) Redirects nn::fs::MountTemporaryStorage -> 16 MiB RamDisk (avoids crash on Hosts without temp storage).
+ *  2) Redirects nn::fs::MountCacheStorage (both overloads) -> 16 MiB RamDisk (avoids crash on Hosts without cache).
+ *  3) Bypasses nn::ngc::ProfanityFilter (BTI-safe) when main imports ngc (avoids crash on Hosts without ngc:u).
+ *  4) Tail-calls nn::oe::FinishStartupLogo from an imported nn::oe init hook when the game itself does not
  *     call FinishStartupLogo (dismisses startup logos cleanly on Manual-Logo Hosts). */
 function detectAutoSdkPatches(exefsDir) {
   const mainFile = path.join(exefsDir, 'main'), sdkFile = path.join(exefsDir, 'sdk');
@@ -249,9 +256,22 @@ function detectAutoSdkPatches(exefsDir) {
   const mainStr = mainInfo.ro.toString('latin1');
 
   const TEMP_SYM = '_ZN2nn2fs21MountTemporaryStorageEPKc';
+  const CACHE_SYM1 = '_ZN2nn2fs17MountCacheStorageEPKc';
+  const CACHE_SYM2 = '_ZN2nn2fs17MountCacheStorageEPKci';
   const RAMDISK_SYM = '_ZN2nn2fs12MountRamDiskEPKcPvm';
   const ALLOC_MEM_SYM = '_ZN2nn2os19AllocateMemoryBlockEPmm';
   const LOGO_SYM = '_ZN2nn2oe17FinishStartupLogoEv';
+  const NGC_INIT1 = '_ZN2nn3ngc15ProfanityFilter10InitializeEPvm';
+  const NGC_INIT2 = '_ZN2nn3ngc15ProfanityFilter10InitializeEPvmb';
+  const NGC_STUBS = [
+    [NGC_INIT1, [0x52800000, 0xd65f03c0]],
+    [NGC_INIT2, [0x52800000, 0xd65f03c0]],
+    ['_ZN2nn3ngc15ProfanityFilter17GetContentVersionEv', [0x52800000, 0xd65f03c0]],
+    ['_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKcm', [0xb4000084, 0xb800443f, 0xf1000484, 0x54ffffc1, 0x52800000, 0xd65f03c0]],
+    ['_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKDsm', [0xb4000084, 0xb800443f, 0xf1000484, 0x54ffffc1, 0x52800000, 0xd65f03c0]],
+    ['_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPcj', [0xb4000041, 0xb900003f, 0x52800000, 0xd65f03c0]],
+    ['_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPDsj', [0xb4000041, 0xb900003f, 0x52800000, 0xd65f03c0]]
+  ];
   const OE_HOOK_CANDIDATES = [
     '_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb',
     '_ZN2nn2oe28SetResumeNotificationEnabledEb',
@@ -260,6 +280,9 @@ function detectAutoSdkPatches(exefsDir) {
   ];
 
   const needsTempPatch = mainStr.includes(TEMP_SYM);
+  const needsCache1 = mainStr.includes(CACHE_SYM1);
+  const needsCache2 = mainStr.includes(CACHE_SYM2);
+  const needsNgcPatch = mainStr.includes(NGC_INIT1) || mainStr.includes(NGC_INIT2);
 
   // Check if main or any subsdk already imports FinishStartupLogo
   let hasFinishLogo = mainStr.includes(LOGO_SYM);
@@ -275,76 +298,130 @@ function detectAutoSdkPatches(exefsDir) {
       } catch {}
     }
   }
-  const matchedOeHook = hasFinishLogo ? null : (OE_HOOK_CANDIDATES.find(s => mainStr.includes(s)) || null);
+  let oeHooksToPatch = [];
+  if (!hasFinishLogo) {
+    const matched = OE_HOOK_CANDIDATES.find(s => mainStr.includes(s)) || null;
+    if (matched) {
+      oeHooksToPatch = [matched];
+    } else if (mainStr.includes('_ZN2nn2ro10LoadModule')) {
+      // Dynamic NRO-bootstrapping games (e.g. nxboot.nss) import nn::oe hooks from the loaded NRO
+      // rather than exefs/main; patch the two universal nn::oe init hooks directly inside sdk.
+      oeHooksToPatch = [
+        '_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb',
+        '_ZN2nn2oe28SetResumeNotificationEnabledEb'
+      ];
+    }
+  }
 
-  if (!needsTempPatch && !matchedOeHook) return null;
+  if (!needsTempPatch && !needsCache1 && !needsCache2 && !needsNgcPatch && !oeHooksToPatch.length) return null;
 
   const sdkInfo = readNsoRodata(sdkFile);
   const wanted = new Set();
-  if (needsTempPatch) { wanted.add(TEMP_SYM); wanted.add(RAMDISK_SYM); wanted.add(ALLOC_MEM_SYM); wanted.add('malloc'); }
-  if (matchedOeHook) { wanted.add(LOGO_SYM); wanted.add(matchedOeHook); }
+  if (needsTempPatch || needsCache1 || needsCache2) {
+    if (needsTempPatch) wanted.add(TEMP_SYM);
+    if (needsCache1) wanted.add(CACHE_SYM1);
+    if (needsCache2) wanted.add(CACHE_SYM2);
+    wanted.add(RAMDISK_SYM); wanted.add(ALLOC_MEM_SYM); wanted.add('malloc');
+  }
+  if (needsNgcPatch) { for (const [sym] of NGC_STUBS) wanted.add(sym); }
+  if (oeHooksToPatch.length) {
+    wanted.add(LOGO_SYM);
+    for (const h of oeHooksToPatch) wanted.add(h);
+  }
   const syms = findSdkSymbols(sdkInfo, wanted);
   const textSeg = readNsoSegment(sdkInfo.raw, 0);
   const roSeg = {vaddr: sdkInfo.raw.readUInt32LE(0x24), data: sdkInfo.ro};
 
   const records = [];
   const applied = [];
+  const mallocVa = (syms.has(RAMDISK_SYM) && syms.has(ALLOC_MEM_SYM))
+    ? (syms.has('malloc') ? syms.get('malloc').vaddr : findNsoPltSymbol(sdkInfo.raw, textSeg, roSeg, 'malloc'))
+    : 0;
 
-  if (needsTempPatch && syms.has(TEMP_SYM)) {
-    const tempSym = syms.get(TEMP_SYM);
-    const rel = tempSym.vaddr - textSeg.vaddr;
+  const patchRamDiskMount = (symName, label) => {
+    if (!syms.has(symName)) return;
+    const sym = syms.get(symName);
+    const rel = sym.vaddr - textSeg.vaddr;
     const isPac = rel >= 0 && rel + 4 <= textSeg.data.length && textSeg.data.readUInt32LE(rel) === 0xd503237f;
     let code = null;
     if (syms.has(RAMDISK_SYM) && syms.has(ALLOC_MEM_SYM)) {
-      const mallocVa = syms.has('malloc') ? syms.get('malloc').vaddr : findNsoPltSymbol(sdkInfo.raw, textSeg, roSeg, 'malloc');
-      code = buildTempStorageRamDiskTrampoline(tempSym, syms.get(RAMDISK_SYM).vaddr, syms.get(ALLOC_MEM_SYM).vaddr, mallocVa, isPac);
+      code = buildTempStorageRamDiskTrampoline(sym, syms.get(RAMDISK_SYM).vaddr, syms.get(ALLOC_MEM_SYM).vaddr, mallocVa, isPac);
     }
     if (code) {
-      records.push({ipsOffset: tempSym.vaddr + 0x100, code});
-      applied.push('MountTemporaryStorage->RamDisk');
+      records.push({ipsOffset: sym.vaddr + 0x100, code});
+      applied.push(label + '->RamDisk');
     } else {
-      const stub = Buffer.alloc(8);
-      stub.writeUInt32LE(0x52800000, 0); // mov w0, #0
-      stub.writeUInt32LE(0xd65f03c0, 4); // ret
-      records.push({ipsOffset: tempSym.vaddr + 0x100, code: stub});
-      applied.push('MountTemporaryStorage(stub)');
+      const words = isPac ? [0xd503245f, 0x52800000, 0xd65f03c0] : [0x52800000, 0xd65f03c0];
+      const stub = Buffer.alloc(words.length * 4);
+      words.forEach((w, i) => stub.writeUInt32LE(w >>> 0, i * 4));
+      records.push({ipsOffset: sym.vaddr + 0x100, code: stub});
+      applied.push(label + '(stub)');
     }
+  };
+
+  if (needsTempPatch) patchRamDiskMount(TEMP_SYM, 'MountTemporaryStorage');
+  if (needsCache1) patchRamDiskMount(CACHE_SYM1, 'MountCacheStorage');
+  if (needsCache2) patchRamDiskMount(CACHE_SYM2, 'MountCacheStorage(idx)');
+
+  if (needsNgcPatch) {
+    let ngcCount = 0;
+    for (const [symName, baseWords] of NGC_STUBS) {
+      if (!syms.has(symName)) continue;
+      const sym = syms.get(symName);
+      const rel = sym.vaddr - textSeg.vaddr;
+      const firstInsn = (rel >= 0 && rel + 4 <= textSeg.data.length) ? textSeg.data.readUInt32LE(rel) : 0;
+      const needsBti = firstInsn === 0xd503237f || (firstInsn & 0xffffff3f) === 0xd503241f;
+      // Prefix BTI c (0xd503245f) on Switch 2 PAC/BTI functions so indirect PLT calls never fault!
+      const words = needsBti ? [0xd503245f, ...baseWords] : baseWords;
+      const byteLen = words.length * 4;
+      if (sym.size && byteLen > sym.size) continue;
+      const code = Buffer.alloc(byteLen);
+      words.forEach((w, i) => code.writeUInt32LE(w >>> 0, i * 4));
+      records.push({ipsOffset: sym.vaddr + 0x100, code});
+      ngcCount++;
+    }
+    if (ngcCount > 0) applied.push('ProfanityFilter(ngc-bypass)');
   }
 
-  if (matchedOeHook && syms.has(LOGO_SYM) && syms.has(matchedOeHook)) {
+  if (oeHooksToPatch.length && syms.has(LOGO_SYM)) {
     const finishSym = syms.get(LOGO_SYM);
-    const hookSym = syms.get(matchedOeHook);
-    const relStart = hookSym.vaddr - textSeg.vaddr;
-    const fnLen = hookSym.size || 0x50;
-    if (relStart >= 0 && relStart + fnLen <= textSeg.data.length) {
-      let retOff = -1, isPac = false;
-      for (let off = 4; off + 4 <= fnLen; off += 4) {
-        const insn = textSeg.data.readUInt32LE(relStart + off);
-        if (insn === 0xd65f0fff) { retOff = off; isPac = true; break; }  // retab
-        if (insn === 0xd65f03c0) { retOff = off; isPac = false; break; } // ret
-      }
-      if (retOff >= 0) {
-        const retVa = hookSym.vaddr + retOff;
-        if (isPac && retOff + 8 <= fnLen) {
-          const bInsn = encodeArm64Branch(retVa + 4, finishSym.vaddr);
-          if (bInsn !== null) {
-            const code = Buffer.alloc(8);
-            code.writeUInt32LE(0xd50323ff, 0); // autiasp
-            code.writeUInt32LE(bInsn, 4);      // b FinishStartupLogo
-            records.push({ipsOffset: retVa + 0x100, code});
-            applied.push('FinishStartupLogo');
-          }
-        } else if (!isPac) {
-          const bInsn = encodeArm64Branch(retVa, finishSym.vaddr);
-          if (bInsn !== null) {
-            const code = Buffer.alloc(4);
-            code.writeUInt32LE(bInsn, 0);      // b FinishStartupLogo
-            records.push({ipsOffset: retVa + 0x100, code});
-            applied.push('FinishStartupLogo');
+    let logoPatched = false;
+    for (const hookName of oeHooksToPatch) {
+      if (!syms.has(hookName)) continue;
+      const hookSym = syms.get(hookName);
+      const relStart = hookSym.vaddr - textSeg.vaddr;
+      const fnLen = hookSym.size || 0x50;
+      if (relStart >= 0 && relStart + fnLen <= textSeg.data.length) {
+        let retOff = -1, isPac = false;
+        for (let off = 4; off + 4 <= fnLen; off += 4) {
+          const insn = textSeg.data.readUInt32LE(relStart + off);
+          if (insn === 0xd65f0fff) { retOff = off; isPac = true; break; }  // retab
+          if (insn === 0xd65f03c0) { retOff = off; isPac = false; break; } // ret
+        }
+        if (retOff >= 0) {
+          const retVa = hookSym.vaddr + retOff;
+          if (isPac && retOff + 8 <= fnLen) {
+            const bInsn = encodeArm64Branch(retVa + 4, finishSym.vaddr);
+            if (bInsn !== null) {
+              const code = Buffer.alloc(8);
+              code.writeUInt32LE(0xd50323ff, 0); // autiasp
+              code.writeUInt32LE(bInsn, 4);      // b FinishStartupLogo
+              records.push({ipsOffset: retVa + 0x100, code});
+              logoPatched = true;
+            }
+          } else if (!isPac) {
+            const bInsn = encodeArm64Branch(retVa, finishSym.vaddr);
+            if (bInsn !== null) {
+              const code = Buffer.alloc(4);
+              code.writeUInt32LE(bInsn, 0);      // b FinishStartupLogo
+              records.push({ipsOffset: retVa + 0x100, code});
+              logoPatched = true;
+            }
           }
         }
       }
     }
+    if (logoPatched) applied.push('FinishStartupLogo');
   }
 
   if (!records.length) return null;
@@ -613,8 +690,10 @@ const NOTABLE_SAC_SERVICES = new Set([
 ]);
 
 function parseNpdmCompat(buf) {
-  const out = {sys_res_mb: 0, ldn: 0, nfc: 0, sac_special: []};
+  const out = {sys_res_mb: 0, rem_mem_mb: 0, ldn: 0, nfc: 0, sac_special: []};
   if (!buf || buf.length < 0x80 || buf.toString('ascii', 0, 4) !== 'META') return out;
+  const remBytes = buf.readUInt32LE(0x10);
+  if (remBytes > 0 && remBytes <= 0x40000000) out.rem_mem_mb = Math.ceil(remBytes / (1024 * 1024));
   const sysResBytes = buf.readUInt32LE(0x14);
   if (sysResBytes > 0) out.sys_res_mb = Math.ceil(sysResBytes / (1024 * 1024));
   const aci0Off = buf.readUInt32LE(0x70);
@@ -710,7 +789,7 @@ function writeVesperInfo(outProfileDir, updates) {
       merged[k] = String(v).replace(/[\r\n]+/g, ' ').trim();
     }
   }
-  const order = ['title', 'version', 'title_id', 'save_mb', 'cache_mb', 'bcat_mb', 'sys_res_mb', 'ldn', 'nfc', 'sac_special'];
+  const order = ['title', 'version', 'title_id', 'is_s2e', 'save_mb', 'cache_mb', 'bcat_mb', 'sys_res_mb', 'rem_mem_mb', 'device_save', 'aoc_count', 'ldn', 'nfc', 'sac_special'];
   const lines = [];
   for (const k of order) {
     if (merged[k] !== undefined && merged[k] !== '') lines.push(`${k}=${merged[k]}`);
@@ -789,6 +868,7 @@ print(json.dumps(info))
     if (parsed.npdm_hex) {
       const nc = parseNpdmCompat(Buffer.from(parsed.npdm_hex, 'hex'));
       if (nc.sys_res_mb) updates.sys_res_mb = nc.sys_res_mb;
+      if (nc.rem_mem_mb) updates.rem_mem_mb = nc.rem_mem_mb;
       if (nc.ldn) updates.ldn = 1;
       if (nc.nfc) updates.nfc = 1;
       if (nc.sac_special.length) updates.sac_special = nc.sac_special;
@@ -814,10 +894,21 @@ function extractFolderMetaAndIcon(srcExefsDir, outProfileDir) {
     try {
       const nc = parseNpdmCompat(fs.readFileSync(path.join(srcExefsDir, 'main.npdm')));
       if (nc.sys_res_mb) updates.sys_res_mb = nc.sys_res_mb;
+      if (nc.rem_mem_mb) updates.rem_mem_mb = nc.rem_mem_mb;
       if (nc.ldn) updates.ldn = 1;
       if (nc.nfc) updates.nfc = 1;
       if (nc.sac_special.length) updates.sac_special = nc.sac_special;
     } catch {}
+  }
+  if (srcExefsDir) {
+    const sc = scanExefsStaticCompat(srcExefsDir);
+    if (sc.ldn) updates.ldn = 1;
+    if (sc.nfc) updates.nfc = 1;
+    if (sc.device_save) updates.device_save = 1;
+    if (sc.sac_special.length) {
+      const set = new Set([...(updates.sac_special || []), ...sc.sac_special]);
+      updates.sac_special = [...set];
+    }
   }
 
   for (const dir of candidates) {
@@ -854,26 +945,31 @@ function extractFolderMetaAndIcon(srcExefsDir, outProfileDir) {
 }
 
 function scanExefsStaticCompat(exefsDir) {
-  const out = {ldn: 0, nfc: 0, sac_special: []};
+  const out = {ldn: 0, nfc: 0, device_save: 0, sac_special: []};
   try {
     const mainPath = path.join(exefsDir, 'main');
     if (!fs.existsSync(mainPath)) return out;
     const raw = fs.readFileSync(mainPath);
     if (raw.length < 0x100 || raw.toString('ascii', 0, 4) !== 'NSO0') return out;
-    const ro = decompressNsoSection(raw, 1);
+    const ro = readNsoSegment(raw, 1).data;
     const checks = [
       ['_ZN2nn3ldn', 'ldn:u', 'ldn'],
       ['_ZN2nn3nfp', 'nfp:user', 'nfc'],
       ['_ZN2nn3nfc', 'nfc:user', 'nfc'],
       ['_ZN2nn4bcat', 'bcat:u', null],
       ['_ZN2nn7friends', 'friend:u', null],
+      ['_ZN2nn3ngc15ProfanityFilter', 'ngc:u', null],
+      ['_ZN2nn2fs19MountDeviceSaveData', 'device_save', 'device_save'],
       ['_ZN2nn2fs17MountCacheStorage', 'cache', null]
     ];
     for (const [sym, label, flag] of checks) {
       if (ro.indexOf(sym) >= 0) {
         if (flag === 'ldn') out.ldn = 1;
         if (flag === 'nfc') out.nfc = 1;
-        if (label !== 'cache') out.sac_special.push(label);
+        if (flag === 'device_save') out.device_save = 1;
+        if (label !== 'cache' && label !== 'device_save' && !out.sac_special.includes(label)) {
+          out.sac_special.push(label);
+        }
       }
     }
   } catch {}
@@ -991,18 +1087,24 @@ function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch
   // Multi-program Switch 2 Edition .nup containers may include both program0 (01...) and
   // native Switch 2 program1 (04...); prefer native 04... base/update packages when present.
   const sw2CodePkgs = pkgs.filter(p => (p.kind === 'base' || p.kind === 'update') && p.titleId.startsWith('04'));
+  const sw1BasePkg = pkgs.find(p => p.kind === 'base' && p.titleId.startsWith('01')) || null;
   const pool = sw2CodePkgs.length ? sw2CodePkgs : pkgs;
   const basePkg = pool.find(p => p.kind === 'base') || pkgs.find(p => p.kind === 'base') || pool[0];
   const updatePkg = pool.find(p => p.kind === 'update') || null;
   const codePkg = updatePkg || basePkg;
+  const aocPkgs = pkgs.filter(p => p.kind === 'dlc' || p.kind === 'addon' || p.kind === 'aoc');
   const isSw1 = codePkg.titleId.startsWith('01');
   const genFolder = isSw1 ? 'sw1' : 'sw2';
 
   const finalOut = resolveDestination({gameName, genFolder, outDir, sdDrive});
   if (fs.existsSync(finalOut)) fail('Destination folder already exists: ' + finalOut);
 
-  console.log(`Detected package type: ${isSw1 ? 'Switch 1 (01...)' : 'Switch 2 (04...)'}`);
+  console.log(`Detected package type: ${isSw1 ? 'Switch 1 (01...)' : 'Switch 2 (04...)'}${aocPkgs.length ? ` + ${aocPkgs.length} AOC/DLC package(s)` : ''}`);
   console.log(`NUP packages found:    ${pkgs.map(p => `[${p.index}] ${p.kind} (${p.titleId})`).join(', ')}`);
+  if (isSw1 && /switch.?2.?edition|s2e/i.test(path.basename(nupFile) + ' ' + gameName)) {
+    console.log('[WARN] This .nup only contains the Switch 1 program (01...) without a native Switch 2 program1 (04...)!');
+    console.log('       To run the true Switch 2 Edition, dump as Extracted/TAR with game_switch1/ + game_switch2/ + dlc/.');
+  }
   console.log(`Destination:           ${finalOut}`);
   console.log('(Host title will be chosen directly on-console in KaiVesper -> Hosts tab)');
 
@@ -1041,7 +1143,16 @@ function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch
 
     // Export icon.jpg + vesper.info (clean title, version, and NPDM/SAC Host compatibility info)
     const metaOut = extractNupMetaAndIcon(nupFile, basePkg.index, codePkg.index, finalOut);
-    writeVesperInfo(finalOut, {title_id: codePkg.titleId});
+    const staticCompat = scanExefsStaticCompat(exefsSrc);
+    const extraMeta = {title_id: codePkg.titleId};
+    if (!isSw1 && !codePkg.titleId.endsWith('000')) extraMeta.is_s2e = 1;
+    if (staticCompat.ldn) extraMeta.ldn = 1;
+    if (staticCompat.nfc) extraMeta.nfc = 1;
+    if (staticCompat.device_save) extraMeta.device_save = 1;
+    if (staticCompat.sac_special.length) {
+      extraMeta.sac_special = [...new Set([...(metaOut.sac || []), ...staticCompat.sac_special])];
+    }
+    writeVesperInfo(finalOut, extraMeta);
     if (metaOut.title || metaOut.hasIcon) {
       console.log(`      [META] Exported ${metaOut.hasIcon ? 'icon.jpg + ' : ''}vesper.info${metaOut.title ? ` ("${metaOut.title}")` : ''}`);
     }
@@ -1058,10 +1169,41 @@ function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, autoPatch
     if (updatePkg && basePkg && updatePkg.index !== basePkg.index) {
       console.log('      Base + Update detected: merging base-only files...');
       extractBaseOnlyRomfs(nupFile, basePkg.index, updatePkg.index, baseOnlyTmp);
+    } else if (!isSw1 && sw1BasePkg && sw1BasePkg.index !== codePkg.index) {
+      console.log('      Switch 2 Edition multi-program detected: merging Switch 1 base-only RomFS...');
+      extractBaseOnlyRomfs(nupFile, sw1BasePkg.index, codePkg.index, baseOnlyTmp);
     }
     const romfsOut = path.join(finalOut, 'romfs.bin');
     const buildImgPath = splitFat32 ? path.join(tmpDir, 'romfs_full.bin') : romfsOut;
-    execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--update', mainRomfsDir, '--base-only', baseOnlyTmp, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true});
+    execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--allow-overlap', '--update', mainRomfsDir, '--base-only', baseOnlyTmp, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true});
+
+    // Extract any AOC / Switch 2 Edition Upgrade Pack RomFS images as aoc_<idx>.romfs.bin!
+    let aocBuilt = 0;
+    if (aocPkgs.length) {
+      const emptyAocBase = path.join(tmpDir, 'aoc-empty');
+      fs.mkdirSync(emptyAocBase, {recursive: true});
+      for (const ap of aocPkgs) {
+        const aocIdx = parseInt(ap.titleId.slice(-3), 16);
+        if (!aocIdx || aocIdx > 0xfff) continue;
+        const aocTag = aocIdx.toString(16).padStart(3, '0');
+        const aocTmp = path.join(tmpDir, 'aoc-' + aocTag);
+        console.log(`      Extracting AOC/Upgrade Pack [${ap.index}] (${ap.titleId}, idx=${aocIdx}) -> aoc_${aocTag}.romfs.bin...`);
+        try {
+          execFileSync(pyBin, [...pyArgs, '-m', 'nup.cli', 'extract', '--package', String(ap.index), '--subtree', 'romfs', nupFile, aocTmp], {
+            stdio: 'inherit', windowsHide: true, env: nupEnv()
+          });
+          const aocRomDir = fs.existsSync(path.join(aocTmp, 'romfs')) ? path.join(aocTmp, 'romfs') : aocTmp;
+          if (fs.existsSync(aocRomDir) && fs.readdirSync(aocRomDir).length > 0) {
+            const aocOut = path.join(finalOut, `aoc_${aocTag}.romfs.bin`);
+            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--update', aocRomDir, '--base-only', emptyAocBase, '--image', aocOut, 'build'], {stdio: 'inherit', windowsHide: true});
+            aocBuilt++;
+          }
+        } catch (e) {
+          console.log(`      [WARN] Skipped AOC [${ap.index}]: ${e.message}`);
+        }
+      }
+      if (aocBuilt > 0) writeVesperInfo(finalOut, {aoc_count: aocBuilt});
+    }
 
     const romSize = fs.statSync(buildImgPath).size;
     let romLabel = `${(romSize / 1024 / 1024 / 1024).toFixed(2)} GB`;
@@ -1118,45 +1260,102 @@ function detectExefsGen(exefsDir) {
   return {gen: null, titleId: null, source: null};
 }
 
-/* Inspects an unencrypted game folder to auto-detect exefs/, romfs/ or romfs.bin, exefs_patches/, and SW1/SW2 gen. */
+/* Inspects an unencrypted game folder to auto-detect:
+ *  - Standard layout: exefs/ + romfs/ (or romfs.bin)
+ *  - Switch 2 Edition dual-folder dump: game_switch1/ + game_switch2/ (+ optional dlc/)
+ *  - Base + Updates dump: base/{exefs,romfs} + updates/<ver>/{exefs,romfs} */
 function inspectSw1Folder(folderPath) {
   const dir = path.resolve(stripQuotes(folderPath));
   if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
     fail('Folder not found: ' + dir);
   }
-  const findChild = (names, wantDir) => {
-    const entries = fs.readdirSync(dir, {withFileTypes: true});
+  const findChildIn = (parent, names, wantDir) => {
+    if (!parent || !fs.existsSync(parent)) return null;
+    const entries = fs.readdirSync(parent, {withFileTypes: true});
     for (const target of names) {
       const hit = entries.find(e => e.name.toLowerCase() === target && (wantDir ? e.isDirectory() : e.isFile()));
-      if (hit) return path.join(dir, hit.name);
+      if (hit) return path.join(parent, hit.name);
     }
     return null;
   };
-  let exefsPath = findChild(['exefs'], true);
-  if (!exefsPath && fs.existsSync(path.join(dir, 'main'))) exefsPath = dir;
-  const romfsBin = findChild(['romfs.bin'], false);
-  const romfsDir = findChild(['romfs'], true);
-  const patchesDir = findChild(['exefs_patches'], true);
+  let exefsPath = null, romfsPath = null, romfsIsFile = false, baseRomfsPath = null, dlcDir = null, layout = 'standard';
+
+  // Layout A: Switch 2 Edition dual dump (game_switch2/ + game_switch1/ + optional dlc/)
+  const gSw2 = findChildIn(dir, ['game_switch2'], true);
+  const gSw1 = findChildIn(dir, ['game_switch1'], true);
+  if (gSw2 && findChildIn(gSw2, ['exefs'], true)) {
+    layout = 'switch2-edition';
+    exefsPath = findChildIn(gSw2, ['exefs'], true);
+    const sw2Rom = findChildIn(gSw2, ['romfs'], true);
+    const sw1Rom = gSw1 ? findChildIn(gSw1, ['romfs'], true) : null;
+    romfsPath = sw2Rom || sw1Rom || null;
+    if (sw2Rom && sw1Rom) baseRomfsPath = sw1Rom;
+    dlcDir = findChildIn(dir, ['dlc', 'aoc'], true);
+  }
+
+  // Layout B: base/ + updates/<ver>/ dump
+  if (!exefsPath) {
+    const baseSub = findChildIn(dir, ['base'], true);
+    const updsSub = findChildIn(dir, ['updates', 'update'], true);
+    if (baseSub && (findChildIn(baseSub, ['exefs'], true) || findChildIn(baseSub, ['romfs'], true))) {
+      layout = 'base-updates';
+      let latestUpd = null;
+      if (updsSub) {
+        if (findChildIn(updsSub, ['exefs'], true) || findChildIn(updsSub, ['romfs'], true)) {
+          latestUpd = updsSub;
+        } else {
+          const vers = fs.readdirSync(updsSub, {withFileTypes: true})
+            .filter(e => e.isDirectory())
+            .sort((a, b) => (Number(b.name) || 0) - (Number(a.name) || 0) || b.name.localeCompare(a.name));
+          if (vers.length) latestUpd = path.join(updsSub, vers[0].name);
+        }
+      }
+      exefsPath = (latestUpd && findChildIn(latestUpd, ['exefs'], true)) || findChildIn(baseSub, ['exefs'], true);
+      const bRom = findChildIn(baseSub, ['romfs'], true);
+      const uRom = latestUpd ? findChildIn(latestUpd, ['romfs'], true) : null;
+      romfsPath = uRom || bRom || null;
+      if (uRom && bRom) baseRomfsPath = bRom;
+      dlcDir = findChildIn(dir, ['dlc', 'aoc'], true);
+    }
+  }
+
+  // Layout C: Standard loose folder
+  if (!exefsPath) {
+    exefsPath = findChildIn(dir, ['exefs'], true);
+    if (!exefsPath && fs.existsSync(path.join(dir, 'main'))) exefsPath = dir;
+    const romfsBin = findChildIn(dir, ['romfs.bin'], false);
+    const romfsDir = findChildIn(dir, ['romfs'], true);
+    romfsPath = romfsBin || romfsDir || null;
+    romfsIsFile = Boolean(romfsBin);
+    dlcDir = findChildIn(dir, ['dlc', 'aoc'], true);
+  }
+
+  const patchesDir = findChildIn(dir, ['exefs_patches'], true);
   const det = detectExefsGen(exefsPath);
   return {
     folder: dir,
+    layout,
     suggestedName: path.basename(dir).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, ''),
     exefsPath,
-    romfsPath: romfsBin || romfsDir || null,
-    romfsIsFile: Boolean(romfsBin),
+    romfsPath,
+    baseRomfsPath,
+    dlcDir,
+    romfsIsFile,
     patchesDir,
-    detectedGen: det.gen,
+    detectedGen: det.gen || (layout === 'switch2-edition' ? 'sw2' : null),
     detectedTitleId: det.titleId,
     detectedSource: det.source
   };
 }
 
-/* Mode 2: Install unencrypted Switch 1 or Switch 2 exefs/ + romfs/ (or romfs.bin)
+/* Mode 2: Install unencrypted Switch 1, Switch 2, or Switch 2 Edition exefs/ + romfs/ (+ baseRomfs/ + dlc/)
  * directly to <SD>:\ns2jb-modloader\sw1\<gameName>\ or <SD>:\ns2jb-modloader\sw2\<gameName>\ */
-function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, gameName, targetGen = 'sw1', outDir = null, sdDrive = null, packRomfs = true, splitFat32 = false}) {
+function prepareSw1({exefsPath = null, romfsPath = null, baseRomfsPath = null, dlcDir = null, patchesDir = null, gameName, targetGen = 'sw1', outDir = null, sdDrive = null, packRomfs = true, splitFat32 = false}) {
   const {pyBin, pyArgs} = resolveWindowsNup();
   exefsPath = stripQuotes(exefsPath);
   romfsPath = stripQuotes(romfsPath);
+  baseRomfsPath = stripQuotes(baseRomfsPath);
+  dlcDir = stripQuotes(dlcDir);
   patchesDir = stripQuotes(patchesDir);
   outDir = stripQuotes(outDir);
   const genFolder = (String(targetGen || 'sw1').toLowerCase() === 'sw2') ? 'sw2' : 'sw1';
@@ -1166,10 +1365,25 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
   if (!/^[A-Za-z0-9._-]+$/.test(gameName)) fail('Profile name may only contain letters, digits, dots, hyphens, and underscores.');
   if (!exefsPath && !romfsPath) fail('Select at least an exefs/ folder or a romfs/ folder (or romfs.bin).');
 
+  // Auto-discover sibling baseRomfsPath / dlcDir if user dropped a parent S2E or base/updates folder!
+  if (exefsPath && !baseRomfsPath) {
+    const parent = path.dirname(path.resolve(exefsPath));
+    const grand = path.dirname(parent);
+    if (path.basename(parent).toLowerCase() === 'game_switch2' && fs.existsSync(path.join(grand, 'game_switch1', 'romfs'))) {
+      baseRomfsPath = path.join(grand, 'game_switch1', 'romfs');
+      if (!dlcDir && fs.existsSync(path.join(grand, 'dlc'))) dlcDir = path.join(grand, 'dlc');
+    } else if (path.basename(grand).toLowerCase() === 'updates' && fs.existsSync(path.join(path.dirname(grand), 'base', 'romfs'))) {
+      baseRomfsPath = path.join(path.dirname(grand), 'base', 'romfs');
+      if (!dlcDir && fs.existsSync(path.join(path.dirname(grand), 'dlc'))) dlcDir = path.join(path.dirname(grand), 'dlc');
+    }
+  }
+
   const finalOut = resolveDestination({gameName, genFolder, outDir, sdDrive});
   if (fs.existsSync(finalOut)) fail('Destination folder already exists: ' + finalOut);
 
   console.log(`${genLabel} Unencrypted Installer -> ${finalOut}`);
+  if (baseRomfsPath) console.log(`Base RomFS merge enabled: ${baseRomfsPath}`);
+  if (dlcDir) console.log(`AOC/Upgrade Pack dir:     ${dlcDir}`);
   console.log(`(Choose your ${genLabel} Host directly inside KaiVesper -> Hosts tab on Switch 2!)`);
 
   const tmpBase = path.join(os.homedir(), '.kaivesper-prep', 'tmp');
@@ -1190,10 +1404,11 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
           if (npdm.length >= 0x30 && npdm.toString('ascii', 0, 4) === 'META') {
             const flags = npdm[0x0c];
             is64Bit = Boolean(flags & 1);
-            const sysResMb = (npdm.readUInt32LE(0x2c) / (1024 * 1024)).toFixed(0);
-            console.log(`      Target NPDM info: ${is64Bit ? '64-bit (AArch64)' : '32-bit (ARM32!)'} | SystemResourceSize: ${sysResMb} MB`);
+            const remMb = (npdm.readUInt32LE(0x10) / (1024 * 1024)).toFixed(0);
+            const sysResMb = (npdm.readUInt32LE(0x14) / (1024 * 1024)).toFixed(0);
+            console.log(`      Target NPDM info: ${is64Bit ? '64-bit (AArch64)' : '32-bit (ARM32!)'} | SystemResourceSize: ${sysResMb} MB | RemoteMemory: ${remMb} MB`);
             if (!is64Bit && genFolder === 'sw1') {
-              console.log('      [NOTE] This Switch 1 game is 32-bit! Select a 32-bit Switch 1 Host on console.');
+              console.log('      [NOTE] This Switch 1 game is 32-bit! Patched kaiHEN meta.bin merge enables 32-bit on 64-bit SW1 Hosts.');
             }
           }
         } catch {}
@@ -1216,6 +1431,15 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
         }
       }
       const metaOut = extractFolderMetaAndIcon(resolvedExe, finalOut);
+      const detExe = detectExefsGen(resolvedExe);
+      const extraMeta = {};
+      if (detExe.titleId) extraMeta.title_id = detExe.titleId;
+      const isS2eDir = (genFolder === 'sw2') && (
+        path.basename(path.dirname(resolvedExe)).toLowerCase() === 'game_switch2' ||
+        (detExe.titleId && detExe.titleId.startsWith('04') && !detExe.titleId.endsWith('000'))
+      );
+      if (isS2eDir) extraMeta.is_s2e = 1;
+      if (Object.keys(extraMeta).length) writeVesperInfo(finalOut, extraMeta);
       if (metaOut.title || metaOut.hasIcon || metaOut.wrote) {
         console.log(`      [META] Exported ${metaOut.hasIcon ? 'icon.jpg + ' : ''}vesper.info${metaOut.title ? ` ("${metaOut.title}")` : ''}`);
       }
@@ -1243,11 +1467,12 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
         }
       } else if (st.isDirectory()) {
         if (packRomfs) {
-          console.log('\n[2/2] Packing loose romfs/ into romfs.bin directly on PC (fast load on Switch 2)...');
+          const baseArg = (baseRomfsPath && fs.existsSync(path.resolve(baseRomfsPath))) ? path.resolve(baseRomfsPath) : emptyBase;
+          console.log(`\n[2/2] Packing loose romfs/${baseArg !== emptyBase ? ' (+ Base RomFS merge)' : ''} into romfs.bin on PC...`);
           const romfsOut = path.join(finalOut, 'romfs.bin');
-          const buildImgPath = splitFat32 ? path.join(tmpDir, 'romfs_full.bin') : romfsOut;
+          const buildImgPath = splitFat32 ? path.join(emptyBase, 'romfs_full.bin') : romfsOut;
           try {
-            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--update', resolvedRom, '--base-only', emptyBase, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true});
+            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--allow-overlap', '--update', resolvedRom, '--base-only', baseArg, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true});
           } catch (err) {
             if (err && err.code === 'ENOENT') {
               fail('Python 3.9+ is required to pack romfs/ on PC (install Python from python.org, or uncheck "Pack romfs/ on PC" to let KaiVesper pack it on Switch 2).');
@@ -1273,6 +1498,78 @@ function prepareSw1({exefsPath = null, romfsPath = null, patchesDir = null, game
       }
     } else {
       console.log('\n[2/2] No romfs/ specified (ExeFS-only install).');
+    }
+
+    // Pack optional DLC / Switch 2 Edition Upgrade Pack folders into aoc_<3-digit-idx>.romfs.bin
+    if (dlcDir && fs.existsSync(path.resolve(dlcDir)) && fs.statSync(path.resolve(dlcDir)).isDirectory()) {
+      const resolvedDlc = path.resolve(dlcDir);
+      const aocJobs = [];
+      const parseAocIdx = (name, fallbackIdx) => {
+        const mTid = name.match(/([0-9a-f]{16})/i);
+        if (mTid) {
+          const idx = parseInt(mTid[1].slice(-3), 16);
+          if (idx >= 1 && idx <= 0xfff) return idx;
+        }
+        const mNum = name.match(/(?:^|[^0-9])(\d{1,3})$/);
+        if (mNum) {
+          const idx = parseInt(mNum[1], 10);
+          if (idx >= 1 && idx <= 0xfff) return idx;
+        }
+        return fallbackIdx;
+      };
+      const directRom = path.join(resolvedDlc, 'romfs');
+      const directBin = path.join(resolvedDlc, 'romfs.bin');
+      if (fs.existsSync(directBin) && fs.statSync(directBin).isFile()) {
+        aocJobs.push({idx: 1, src: directBin, isFile: true, name: path.basename(resolvedDlc)});
+      } else if (fs.existsSync(directRom) && fs.statSync(directRom).isDirectory()) {
+        aocJobs.push({idx: 1, src: directRom, isFile: false, name: path.basename(resolvedDlc)});
+      } else {
+        let nextFallback = 1;
+        for (const ent of fs.readdirSync(resolvedDlc, {withFileTypes: true})) {
+          const full = path.join(resolvedDlc, ent.name);
+          if (ent.isFile() && /\.romfs\.bin$/i.test(ent.name)) {
+            const idx = parseAocIdx(ent.name.replace(/\.romfs\.bin$/i, ''), nextFallback++);
+            aocJobs.push({idx, src: full, isFile: true, name: ent.name});
+          } else if (ent.isDirectory() && !ent.name.startsWith('.')) {
+            const subBin = path.join(full, 'romfs.bin');
+            const subRom = path.join(full, 'romfs');
+            const idx = parseAocIdx(ent.name, nextFallback++);
+            if (fs.existsSync(subBin) && fs.statSync(subBin).isFile()) {
+              aocJobs.push({idx, src: subBin, isFile: true, name: ent.name});
+            } else if (fs.existsSync(subRom) && fs.statSync(subRom).isDirectory()) {
+              aocJobs.push({idx, src: subRom, isFile: false, name: ent.name});
+            } else if (fs.readdirSync(full).length > 0) {
+              aocJobs.push({idx, src: full, isFile: false, name: ent.name});
+            }
+          }
+        }
+      }
+      let aocBuilt = 0;
+      const usedIdx = new Set();
+      for (const job of aocJobs) {
+        let idx = job.idx;
+        while (usedIdx.has(idx) && idx < 0xfff) idx++;
+        usedIdx.add(idx);
+        const tag = idx.toString(16).padStart(3, '0');
+        const dstAoc = path.join(finalOut, `aoc_${tag}.romfs.bin`);
+        try {
+          if (job.isFile) {
+            console.log(`      Copying AOC/Upgrade Pack "${job.name}" -> aoc_${tag}.romfs.bin...`);
+            copyFileStream(job.src, dstAoc, `Copying aoc_${tag}.romfs.bin`);
+            aocBuilt++;
+          } else {
+            console.log(`      Packing AOC/Upgrade Pack "${job.name}" -> aoc_${tag}.romfs.bin...`);
+            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--update', job.src, '--base-only', emptyBase, '--image', dstAoc, 'build'], {stdio: 'inherit', windowsHide: true});
+            aocBuilt++;
+          }
+        } catch (e) {
+          console.log(`      [WARN] Skipped AOC "${job.name}": ${e.message}`);
+        }
+      }
+      if (aocBuilt > 0) {
+        writeVesperInfo(finalOut, {aoc_count: aocBuilt});
+        console.log(`      [AOC] Bundled ${aocBuilt} AOC/Upgrade Pack image(s) for Stand-in mounting!`);
+      }
     }
 
     console.log(`\nREADY! ${genLabel} profile installed to:\n  ${finalOut}`);
@@ -1401,6 +1698,7 @@ function patchExistingMtpGames({mtpPath}) {
         } else if (item.gen === 'sw2') {
           const meta = Buffer.alloc(128);
           meta.write('META', 0, 'ascii');
+          meta[0x0c] = 1;
           meta.writeUInt32LE(0x3000000, 0x14);
           meta.writeUInt32LE(0x200000, 0x1c);
           fs.writeFileSync(metaPath, meta);
@@ -1621,6 +1919,7 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
       } else if (item.gen === 'sw2') {
         const meta = Buffer.alloc(128);
         meta.write('META', 0, 'ascii');
+        meta[0x0c] = 1;
         meta.writeUInt32LE(0x3000000, 0x14); // 48 MB SystemResourceSize floor
         meta.writeUInt32LE(0x200000, 0x1c);  // 2 MB MainThreadStackSize floor
         fs.writeFileSync(metaPath, meta);

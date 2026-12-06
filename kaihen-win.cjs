@@ -616,6 +616,14 @@ async function installKaihenToSd({kaihenDir, sdDrive, createCivSkipCheck = true}
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive: true});
   }
 
+  const iniPath = path.join(sdDest, 'kaihen', 'config', 'kaihen.ini');
+  if (!fs.existsSync(iniPath)) {
+    fs.writeFileSync(iniPath, '[layeredfs]\nenabled = 1\n\n[hbloader]\noverride_key = R\n\n[modules]\nattach = 0\n', 'utf8');
+    log('  Created kaihen/config/kaihen.ini ([layeredfs] enabled=1)');
+  } else {
+    log('  Preserved existing kaihen/config/kaihen.ini');
+  }
+
   const skipCheckPath = path.join(sdDest, 'kaihen', 'civswitchfs-skipcheck');
   if (createCivSkipCheck) {
     if (!fs.existsSync(skipCheckPath)) {
