@@ -242,18 +242,26 @@ function buildIps32(records) {
   return Buffer.concat(parts);
 }
 
-/* Scans exefs/ (main, subsdk*, sdk) and generates a combined IPS32 micro-patch for sdk when needed:
+/* Scans exefs/ (main, subsdk0..9, sdk) and generates a combined IPS32 micro-patch for sdk when needed:
  *  1) Redirects nn::fs::MountTemporaryStorage -> 16 MiB RamDisk (avoids crash on Hosts without temp storage).
- *  2) Redirects nn::fs::MountCacheStorage (both overloads) -> 16 MiB RamDisk (avoids crash on Hosts without cache).
- *  3) Bypasses nn::ngc::ProfanityFilter (BTI-safe) when main imports ngc (avoids crash on Hosts without ngc:u).
+ *  2) Optionally redirects nn::fs::MountCacheStorage -> 16 MiB RamDisk (opt-in; off by default because
+ *     Stand-in SD Direct Saves persists Cache storage directly to microSD without wasting 16 MiB RAM).
+ *  3) Bypasses nn::ngc::ProfanityFilter (BTI-safe) when main/subsdk imports ngc (avoids crash without ngc:u).
  *  4) Tail-calls nn::oe::FinishStartupLogo from an imported nn::oe init hook when the game itself does not
- *     call FinishStartupLogo (dismisses startup logos cleanly on Manual-Logo Hosts). */
-function detectAutoSdkPatches(exefsDir) {
+ *     call FinishStartupLogo (dismisses startup logos cleanly on Manual-Logo Hosts, incl. retab/retaa). */
+function detectAutoSdkPatches(exefsDir, opts = {}) {
   const mainFile = path.join(exefsDir, 'main'), sdkFile = path.join(exefsDir, 'sdk');
   if (!fs.existsSync(mainFile) || !fs.existsSync(sdkFile)) return null;
 
   const mainInfo = readNsoRodata(mainFile);
-  const mainStr = mainInfo.ro.toString('latin1');
+  const modStrs = [mainInfo.ro.toString('latin1')];
+  for (const f of fs.readdirSync(exefsDir)) {
+    if (!/^subsdk\d+$/i.test(f)) continue;
+    try {
+      modStrs.push(readNsoRodata(path.join(exefsDir, f)).ro.toString('latin1'));
+    } catch {}
+  }
+  const hasSym = (sym) => modStrs.some(s => s.includes(sym));
 
   const TEMP_SYM = '_ZN2nn2fs21MountTemporaryStorageEPKc';
   const CACHE_SYM1 = '_ZN2nn2fs17MountCacheStorageEPKc';
@@ -279,31 +287,19 @@ function detectAutoSdkPatches(exefsDir) {
     '_ZN2nn2oe42SetGraphicsScaleChangedNotificationEnabledEb'
   ];
 
-  const needsTempPatch = mainStr.includes(TEMP_SYM);
-  const needsCache1 = mainStr.includes(CACHE_SYM1);
-  const needsCache2 = mainStr.includes(CACHE_SYM2);
-  const needsNgcPatch = mainStr.includes(NGC_INIT1) || mainStr.includes(NGC_INIT2);
+  const needsTempPatch = hasSym(TEMP_SYM);
+  const needsCache1 = Boolean(opts && opts.patchCacheRamDisk) && hasSym(CACHE_SYM1);
+  const needsCache2 = Boolean(opts && opts.patchCacheRamDisk) && hasSym(CACHE_SYM2);
+  const needsNgcPatch = hasSym(NGC_INIT1) || hasSym(NGC_INIT2);
 
   // Check if main or any subsdk already imports FinishStartupLogo
-  let hasFinishLogo = mainStr.includes(LOGO_SYM);
-  if (!hasFinishLogo) {
-    for (const f of fs.readdirSync(exefsDir)) {
-      if (!/^subsdk\d+$/i.test(f)) continue;
-      try {
-        const subInfo = readNsoRodata(path.join(exefsDir, f));
-        if (subInfo.ro.toString('latin1').includes(LOGO_SYM)) {
-          hasFinishLogo = true;
-          break;
-        }
-      } catch {}
-    }
-  }
+  const hasFinishLogo = hasSym(LOGO_SYM);
   let oeHooksToPatch = [];
   if (!hasFinishLogo) {
-    const matched = OE_HOOK_CANDIDATES.find(s => mainStr.includes(s)) || null;
+    const matched = OE_HOOK_CANDIDATES.find(s => hasSym(s)) || null;
     if (matched) {
       oeHooksToPatch = [matched];
-    } else if (mainStr.includes('_ZN2nn2ro10LoadModule')) {
+    } else if (hasSym('_ZN2nn2ro10LoadModule')) {
       // Dynamic NRO-bootstrapping games (e.g. nxboot.nss) import nn::oe hooks from the loaded NRO
       // rather than exefs/main; patch the two universal nn::oe init hooks directly inside sdk.
       oeHooksToPatch = [
@@ -370,8 +366,8 @@ function detectAutoSdkPatches(exefsDir) {
       const sym = syms.get(symName);
       const rel = sym.vaddr - textSeg.vaddr;
       const firstInsn = (rel >= 0 && rel + 4 <= textSeg.data.length) ? textSeg.data.readUInt32LE(rel) : 0;
-      const needsBti = firstInsn === 0xd503237f || (firstInsn & 0xffffff3f) === 0xd503241f;
-      // Prefix BTI c (0xd503245f) on Switch 2 PAC/BTI functions so indirect PLT calls never fault!
+      const needsBti = firstInsn === 0xd503233f || firstInsn === 0xd503237f || (firstInsn & 0xffffff3f) === 0xd503241f;
+      // Prefix BTI c (0xd503245f) on Switch 2 PAC/BTI functions (paciasp/pacibsp/bti) so indirect PLT calls never fault!
       const words = needsBti ? [0xd503245f, ...baseWords] : baseWords;
       const byteLen = words.length * 4;
       if (sym.size && byteLen > sym.size) continue;
@@ -392,24 +388,31 @@ function detectAutoSdkPatches(exefsDir) {
       const relStart = hookSym.vaddr - textSeg.vaddr;
       const fnLen = hookSym.size || 0x50;
       if (relStart >= 0 && relStart + fnLen <= textSeg.data.length) {
-        let retOff = -1, isPac = false;
+        let retOff = -1, pacAutInsn = 0;
         for (let off = 4; off + 4 <= fnLen; off += 4) {
           const insn = textSeg.data.readUInt32LE(relStart + off);
-          if (insn === 0xd65f0fff) { retOff = off; isPac = true; break; }  // retab
-          if (insn === 0xd65f03c0) { retOff = off; isPac = false; break; } // ret
+          if (insn === 0xd65f0fff) { retOff = off; pacAutInsn = 0xd50323ff; break; } // retab -> autibsp
+          if (insn === 0xd65f0bff) { retOff = off; pacAutInsn = 0xd50323bf; break; } // retaa -> autiasp
+          if (insn === 0xd65f03c0) { retOff = off; pacAutInsn = 0; break; }          // ret
         }
         if (retOff >= 0) {
           const retVa = hookSym.vaddr + retOff;
-          if (isPac && retOff + 8 <= fnLen) {
+          let hasPacRoom = retOff + 8 <= fnLen;
+          if (!hasPacRoom && pacAutInsn && relStart + retOff + 8 <= textSeg.data.length) {
+            const nextInsn = textSeg.data.readUInt32LE(relStart + retOff + 4);
+            // Allow spilling into inter-function alignment padding (nop / zero / udf)
+            if (nextInsn === 0x00000000 || nextInsn === 0xd503201f) hasPacRoom = true;
+          }
+          if (pacAutInsn && hasPacRoom) {
             const bInsn = encodeArm64Branch(retVa + 4, finishSym.vaddr);
             if (bInsn !== null) {
               const code = Buffer.alloc(8);
-              code.writeUInt32LE(0xd50323ff, 0); // autiasp
+              code.writeUInt32LE(pacAutInsn, 0); // autibsp / autiasp
               code.writeUInt32LE(bInsn, 4);      // b FinishStartupLogo
               records.push({ipsOffset: retVa + 0x100, code});
               logoPatched = true;
             }
-          } else if (!isPac) {
+          } else if (!pacAutInsn) {
             const bInsn = encodeArm64Branch(retVa, finishSym.vaddr);
             if (bInsn !== null) {
               const code = Buffer.alloc(4);
@@ -866,12 +869,19 @@ print(json.dumps(info))
     if (parsed.title) updates.title = parsed.title;
     if (parsed.version) updates.version = parsed.version;
     if (parsed.npdm_hex) {
-      const nc = parseNpdmCompat(Buffer.from(parsed.npdm_hex, 'hex'));
+      const npdmBuf = Buffer.from(parsed.npdm_hex, 'hex');
+      const nc = parseNpdmCompat(npdmBuf);
       if (nc.sys_res_mb) updates.sys_res_mb = nc.sys_res_mb;
       if (nc.rem_mem_mb) updates.rem_mem_mb = nc.rem_mem_mb;
       if (nc.ldn) updates.ldn = 1;
       if (nc.nfc) updates.nfc = 1;
       if (nc.sac_special.length) updates.sac_special = nc.sac_special;
+      // Fallback: write real 128-byte META header from TLV_NPDM into exefs/meta.bin if missing
+      const exefsMeta = path.join(outProfileDir, 'exefs', 'meta.bin');
+      if (npdmBuf.length >= 128 && npdmBuf.toString('ascii', 0, 4) === 'META' &&
+          fs.existsSync(path.join(outProfileDir, 'exefs')) && !fs.existsSync(exefsMeta)) {
+        try { fs.writeFileSync(exefsMeta, npdmBuf.subarray(0, 128)); } catch {}
+      }
     }
     writeVesperInfo(outProfileDir, updates);
     return {title: parsed.title || null, hasIcon: Boolean(parsed.has_icon), sac: updates.sac_special || []};
@@ -1698,12 +1708,12 @@ function patchExistingMtpGames({mtpPath}) {
         } else if (item.gen === 'sw2') {
           const meta = Buffer.alloc(128);
           meta.write('META', 0, 'ascii');
-          meta[0x0c] = 1;
+          meta[0x0c] = 0x51; // Is64Bit | OptimizeMemoryAllocation | EnableAliasRegionExtraSize
           meta.writeUInt32LE(0x3000000, 0x14);
           meta.writeUInt32LE(0x200000, 0x1c);
           fs.writeFileSync(metaPath, meta);
           wroteMeta = true;
-          metaDesc = '48 MB SystemResourceSize / 2 MB Stack';
+          metaDesc = '48 MB SystemResourceSize / 2 MB Stack / AliasExtra';
         }
         if (wroteMeta) {
           pushMtpFile(storagePath, `${exefsRel}/exefs`, metaPath);
@@ -1919,11 +1929,11 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
       } else if (item.gen === 'sw2') {
         const meta = Buffer.alloc(128);
         meta.write('META', 0, 'ascii');
-        meta[0x0c] = 1;
+        meta[0x0c] = 0x51; // Is64Bit | OptimizeMemoryAllocation | EnableAliasRegionExtraSize
         meta.writeUInt32LE(0x3000000, 0x14); // 48 MB SystemResourceSize floor
         meta.writeUInt32LE(0x200000, 0x1c);  // 2 MB MainThreadStackSize floor
         fs.writeFileSync(metaPath, meta);
-        console.log(`[META]    ${item.label}: created exefs/meta.bin (48 MB SystemResourceSize / 2 MB Stack)`);
+        console.log(`[META]    ${item.label}: created exefs/meta.bin (48 MB SystemResourceSize / 2 MB Stack / AliasExtra)`);
         changed = true;
       }
     }

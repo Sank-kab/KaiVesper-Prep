@@ -89,7 +89,7 @@ index ed06c9f..a5dd6cb 100644
  extern LayeredFs::CodeFsBindingTable* layeredfsCodeFsBindings
      __attribute__((visibility("hidden")));
  // FS functions, from HEN's profile of the FS image (codefs_entry.S).
-@@ -129,6 +131,207 @@ CodeFsDirectoryMethods directoryMethods() {
+@@ -129,6 +131,227 @@ CodeFsDirectoryMethods directoryMethods() {
      };
  }
  
@@ -236,12 +236,12 @@ index ed06c9f..a5dd6cb 100644
 +    const uint32_t target_stk = loadLe32(target_meta + 0x1C);
 +
 +    bool changed = false;
-+    if (target_rem > host_rem && target_rem <= MetaMaxSystemResource &&
++    if (target_rem != host_rem && target_rem <= MetaMaxSystemResource &&
 +        (target_rem & 0x1FFFFFu) == 0) {
 +        storeLe32(merged_header + 0x10, target_rem);
 +        changed = true;
 +    }
-+    if (target_sys > host_sys && target_sys <= MetaMaxSystemResource &&
++    if (target_sys != host_sys && target_sys <= MetaMaxSystemResource &&
 +        (target_sys & 0x1FFFFFu) == 0) {
 +        storeLe32(merged_header + 0x14, target_sys);
 +        changed = true;
@@ -252,18 +252,38 @@ index ed06c9f..a5dd6cb 100644
 +        changed = true;
 +    }
 +    const uint32_t final_sys = loadLe32(merged_header + 0x14);
-+    const uint8_t target_opt = static_cast<uint8_t>(target_meta[0x0C] & 0x30u);
-+    if (final_sys > 0 && (target_opt & ~merged_header[0x0C]) != 0) {
-+        merged_header[0x0C] =
-+            static_cast<uint8_t>(merged_header[0x0C] | target_opt);
++    // OptimizeMemoryAllocation (0x10) is valid only when SystemResourceSize > 0
++    if (final_sys == 0 && (merged_header[0x0C] & 0x10u) != 0) {
++        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] & ~0x10u);
++        changed = true;
++    } else if (final_sys > 0 && (target_meta[0x0C] & 0x10u) != 0 &&
++               (merged_header[0x0C] & 0x10u) == 0) {
++        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] | 0x10u);
 +        changed = true;
 +    }
++    // DisableDeviceAddressSpaceMerge (0x20) is independent of SystemResourceSize
++    if ((target_meta[0x0C] & 0x20u) != 0 && (merged_header[0x0C] & 0x20u) == 0) {
++        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] | 0x20u);
++        changed = true;
++    }
++    // EnableAliasRegionExtraSize (0x40)
 +    if ((target_meta[0x0C] & 0x40u) != 0 && (merged_header[0x0C] & 0x40u) == 0) {
 +        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] | 0x40u);
 +        changed = true;
 +    }
++    // Clear PreventCodeReads / XOM (0x0C bit 7) and FW 23+ EnableShadowStack (0x0D bit 0)
++    // so target binaries & Stand-in never fault on Hosts that enforced XOM or CET.
++    if ((merged_header[0x0C] & 0x80u) != 0) {
++        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] & ~0x80u);
++        changed = true;
++    }
++    if ((merged_header[0x0D] & 0x01u) != 0) {
++        merged_header[0x0D] = static_cast<uint8_t>(merged_header[0x0D] & ~0x01u);
++        changed = true;
++    }
++    // On Switch 1 titles, adopt target Is64Bit + AddressSpaceType (32<->64-bit, 36->39-bit)
 +    if ((workspace->program_id >> 56) == 0x01 &&
-+        (target_meta[0x0C] & 1u) == 0 && (merged_header[0x0C] & 1u) != 0) {
++        (target_meta[0x0C] & 0x0Fu) != (merged_header[0x0C] & 0x0Fu)) {
 +        merged_header[0x0C] = static_cast<uint8_t>(
 +            (merged_header[0x0C] & ~0x0Fu) | (target_meta[0x0C] & 0x0Fu));
 +        changed = true;
@@ -297,7 +317,7 @@ index ed06c9f..a5dd6cb 100644
  } // namespace
  } // namespace LayeredFs
  
-@@ -224,12 +427,18 @@ extern "C" uint32_t layeredfsOpenCodeFsFile(
+@@ -224,12 +447,18 @@ extern "C" uint32_t layeredfsOpenCodeFsFile(
          __atomic_store_n(&slot->open_lock, 0, __ATOMIC_RELEASE);
      }
      if (selected) {
