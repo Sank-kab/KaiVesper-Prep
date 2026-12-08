@@ -109,6 +109,7 @@ Follow these steps in order for a smooth upgrade (your existing games and saves 
    - **Reboot your Switch 2 completely once** before launching the new `kaiHEN` if an older `kaiHEN` was running since last boot.
 4. **(Recommended) Re-patch existing SD games & re-activate active games:**
    - Select your **MicroSD drive** (or your Switch 2 connected over USB **OunceMTP / `kai-mtp`**) and click **`Patch Existing SD Games`** (never touches `romfs.bin`). This applies the `paciasp` BTI fix, scans `subsdk0..9`, fixes leaf `retab`/`retaa` hooks, and refreshes `meta.bin` / `vesper.info`.
+   - *(Note for `v0.6.0-beta` upgraders: if a Switch 2 game already had an older non-BTI `ProfanityFilter` patch pre-baked into `exefs/sdk` or in `exefs_patches/` and still closes on launch, either disable that `.ips32` in KaiVesper's `[>]` Patch Manager — `v0.7.0-beta`'s Stand-in handles `ngc:u` automatically — or restore a clean `exefs/sdk` and re-patch.)*
    - On Switch 2 in **KaiVesper**, re-activate any currently active game so the new `v0.7.0-beta` Stand-in `subsdk` is injected.
 5. **Check your Hosts in KaiVesper (`SW1` / `SW2` / `S2E`):**
    - Open **KaiVesper** on Switch 2 → **`Hosts`** tab (`[R]`).
@@ -129,7 +130,7 @@ Follow these steps in order for a smooth upgrade (your existing games and saves 
      - **SmileBASIC:** select your **PC LAN IP**, open **SmileBASIC** in Direct mode on Switch 2, click **`Launch kaiHEN (SmileBASIC)`**, and type the highlighted `V=START(...)` command.
      - **Civilization VII (Semi-Untethered):** select your MicroSD drive and click **`Install kaiHEN to SD (Civ VII / Semi-Untethered)`** *(make sure the `Civ-Autoloader` / `CivSwitchFS-kaiHEN` exploit save is installed in Civ VII on your console; click **`Update kaivesper.nro`** in the top bar if KaiVesper is not on your SD yet)*.
 3. **Prepare or Re-Patch Games (Tab 1 or Tab 2):**
-   - **Upgrading existing SD games:** select your MicroSD drive (or Switch 2 via OunceMTP / `kai-mtp`) and click **`Patch Existing SD Games`** once so `FinishStartupLogo`, `MountTemporaryStorage -> RamDisk`, `MountCacheStorage -> RamDisk`, and `ProfanityFilter` bypass are pre-baked into `exefs/sdk`.
+   - **Upgrading existing SD games:** select your MicroSD drive (or Switch 2 via OunceMTP / `kai-mtp`) and click **`Patch Existing SD Games`** once so `FinishStartupLogo`, `MountTemporaryStorage -> RamDisk`, and BTI-safe `ProfanityFilter` bypass are cleanly applied (leaving Cache storage persistent on microSD via SD Direct Saves).
    - **Extract `.nup`:** *(first time only)* click **`1-Click Install nup`** in the top bar (~30s), then pick a `.nup` file, confirm the profile name and MicroSD drive, and click **`Extract & Place on SD`**.
    - **ExeFS + RomFS (SW1 / SW2):** choose **Switch 2** or **Switch 1**, click **`Pick Folder...`** on your unencrypted game folder (or pick `exefs/` and `romfs/` individually), and click **`Install ExeFS + RomFS to SD`**.
 4. Safely eject your MicroSD card, insert it into your Switch 2, open **KaiVesper** in hbmenu, pick your Host in the **Hosts** tab (**`Auto Logo (Best)`** recommended), and load your game from **Games**!
