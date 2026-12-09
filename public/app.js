@@ -261,7 +261,7 @@ function renderEnv(env) {
   const drives = (env.drives && env.drives.length) ? env.drives : (mtpDevices.length ? [] : [{letter: 'D', hasModloader: false}]);
   populateDriveSelect($('sd-drive'), drives, mtpDevices);
   populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
-  populateDriveSelect($('kh-sd-drive'), drives, []);
+  populateDriveSelect($('kh-sd-drive'), drives, mtpDevices);
   populateIpSelect($('kh-ip'), env.lanIps || []);
 
   if (!$('kh-launch-dir').value.trim()) {
@@ -466,9 +466,10 @@ $('btn-kh-launch').addEventListener('click', async () => {
 
 $('btn-kh-install-sd').addEventListener('click', async () => {
   const kaihenDir = $('kh-launch-dir').value.trim();
-  const sdDrive = $('kh-sd-drive').value;
+  const sdVal = $('kh-sd-drive').value;
   if (!kaihenDir) return toast(t('toastKhMissingDir'), true);
-  if (!sdDrive) return toast(t('toastNoSdDrive'), true);
+  if (!sdVal) return toast(t('toastNoSdDrive'), true);
+  const isMtp = sdVal.startsWith('mtp::');
   try {
     logs = [];
     lastOutput = null;
@@ -477,7 +478,8 @@ $('btn-kh-install-sd').addEventListener('click', async () => {
       method: 'POST',
       body: JSON.stringify({
         kaihenDir,
-        sdDrive,
+        sdDrive: isMtp ? null : sdVal,
+        mtpPath: isMtp ? sdVal.slice(5) : null,
         createCivSkipCheck: $('kh-civ-skipcheck').checked
       })
     });
@@ -528,7 +530,9 @@ $('btn-start').addEventListener('click', async () => {
   const gameName = $('game-name').value.trim();
   if (!nupPath || !gameName) return toast(t('toastMissingFields'), true);
   const isSd = $('dest-mode').value === 'sd';
-  if (isSd && $('sd-drive').value.startsWith('mtp::')) return toast(t('toastMtpOnlyPatch'), true);
+  const sdVal = isSd ? $('sd-drive').value : '';
+  if (isSd && !sdVal) return toast(t('toastNoSdDrive'), true);
+  const isMtp = isSd && sdVal.startsWith('mtp::');
   try {
     logs = [];
     lastOutput = null;
@@ -538,7 +542,8 @@ $('btn-start').addEventListener('click', async () => {
       body: JSON.stringify({
         nupPath,
         gameName,
-        sdDrive: isSd ? $('sd-drive').value : null,
+        sdDrive: (isSd && !isMtp) ? sdVal : null,
+        mtpPath: isMtp ? sdVal.slice(5) : null,
         outDir: isSd ? null : $('out-dir').value.trim(),
         autoPatch: $('auto-patch').checked,
         splitFat32: $('nup-split-fat32').checked
@@ -554,7 +559,9 @@ $('btn-sw1-start').addEventListener('click', async () => {
   const gameName = $('sw1-name').value.trim();
   if ((!exefsPath && !romfsPath) || !gameName) return toast(t('toastSw1Missing'), true);
   const isSd = $('sw1-dest-mode').value === 'sd';
-  if (isSd && $('sw1-sd-drive').value.startsWith('mtp::')) return toast(t('toastMtpOnlyPatch'), true);
+  const sdVal = isSd ? $('sw1-sd-drive').value : '';
+  if (isSd && !sdVal) return toast(t('toastNoSdDrive'), true);
+  const isMtp = isSd && sdVal.startsWith('mtp::');
   try {
     logs = [];
     lastOutput = null;
@@ -569,7 +576,8 @@ $('btn-sw1-start').addEventListener('click', async () => {
         patchesDir: sw1PatchesDir,
         gameName,
         targetGen: $('sw1-gen').value,
-        sdDrive: isSd ? $('sw1-sd-drive').value : null,
+        sdDrive: (isSd && !isMtp) ? sdVal : null,
+        mtpPath: isMtp ? sdVal.slice(5) : null,
         outDir: isSd ? null : $('sw1-out-dir').value.trim(),
         packRomfs: $('sw1-pack-romfs').checked,
         splitFat32: $('sw1-split-fat32').checked
@@ -621,7 +629,7 @@ const refreshDrives = async () => {
     const drives = (res.drives && res.drives.length) ? res.drives : (mtpDevices.length ? [] : [{letter: 'D', hasModloader: false}]);
     populateDriveSelect($('sd-drive'), drives, mtpDevices);
     populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
-    populateDriveSelect($('kh-sd-drive'), drives, []);
+    populateDriveSelect($('kh-sd-drive'), drives, mtpDevices);
     toast(t('toastDrivesRefreshed', {sd: (res.drives || []).length, mtp: mtpDevices.length}));
   } catch (e) { toast(e.message, true); }
 };

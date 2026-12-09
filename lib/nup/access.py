@@ -131,6 +131,7 @@ def extract_tree(
     dest: str,
     dir_index: int,
     progress: Callable[[int, NodeRef], None] | None = None,
+    on_bytes: Callable[[int], None] | None = None,
 ) -> int:
     """Extract a directory subtree to dest (streaming for large files). Returns number of files written."""
     n = 0
@@ -155,6 +156,8 @@ def extract_tree(
                             chunk = min(4 * 1024 * 1024, esz - pos)
                             fh.write(r._mm[eoff + pos:eoff + pos + chunk])
                             pos += chunk
+                            if on_bytes:
+                                on_bytes(chunk)
                     elif codec == F.CODEC_ZSTD:
                         if dctx is None:
                             import zstandard
@@ -167,10 +170,15 @@ def extract_tree(
                                     if not buf:
                                         break
                                     fh.write(buf)
+                                    if on_bytes:
+                                        on_bytes(len(buf))
                         finally:
                             mv.release()
                     else:
-                        fh.write(r.read_file(child.index))
+                        data = r.read_file(child.index)
+                        fh.write(data)
+                        if on_bytes:
+                            on_bytes(len(data))
                 n += 1
                 if progress:
                     progress(n, child)

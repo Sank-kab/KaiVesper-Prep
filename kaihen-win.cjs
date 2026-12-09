@@ -5,16 +5,19 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const {spawn, execFile} = require('node:child_process');
+const {pushMtpFile, pushMtpTreeStream} = require('./lib/win-mtp.cjs');
 
-const KAIHEN_TAG = '20261201.1';
-const KAIHEN_LATEST_FALLBACK_TAG = '20261201.1';
-const KAIHEN_RELEASE_ZIP_URL = `https://github.com/ouncebrew/kaihen/releases/download/${KAIHEN_TAG}/kaiHEN-${KAIHEN_TAG}.zip`;
-const KAIHEN_SRC_ZIP_URL = `https://github.com/ouncebrew/kaihen/archive/refs/tags/${KAIHEN_TAG}.zip`;
+const KAIHEN_RELEASE_TAG = '20261201.1';
+const KAIHEN_SRC_COMMIT = '75b2ab1c1c25028e3181c33dbbfdeb9eec0be8ec';
+const KAIHEN_TAG = '20261208-v14';
+const KAIHEN_LATEST_FALLBACK_TAG = KAIHEN_RELEASE_TAG;
+const KAIHEN_RELEASE_ZIP_URL = `https://github.com/ouncebrew/kaihen/releases/download/${KAIHEN_RELEASE_TAG}/kaiHEN-${KAIHEN_RELEASE_TAG}.zip`;
+const KAIHEN_SRC_ZIP_URL = `https://github.com/ouncebrew/kaihen/archive/${KAIHEN_SRC_COMMIT}.zip`;
 const DEVKIT_SRC_ZIP_URL = 'https://github.com/ouncebrew/ounce-devkit/archive/refs/heads/main.zip';
 const NS2JB_ZIP_URL = 'https://gitlab.com/kurumuz/ns2jb/-/archive/main/ns2jb-main.zip';
 const BUNDLED_PATCH_DIR = path.join(__dirname, 'patches');
 const PATCH_FILES = [
-  'kaivesper-20261201.1-meta-merge.patch',
+  'kaivesper-20261208-v14-meta-merge.patch',
 ];
 
 const BASE_DATA_DIR = path.join(os.homedir(), '.kaivesper-prep');
@@ -298,7 +301,8 @@ async function patchAndBuildKaihen(opts = {}) {
 
   log('========================================================');
   log(`  KaiVesper Prep — 1-Click Patched kaiHEN Builder (${KAIHEN_TAG})`);
-  log('  Built-in LayeredFS + meta.bin auto-merge + loose IPS');
+  log('  Protocol v14 (PR #63 plugin-reload + PR #65 HEN hot-reload + PR #70)');
+  log('  + Built-in LayeredFS + meta.bin auto-merge + loose IPS');
   log('========================================================');
 
   log('[1/6] Checking Docker environment...');
@@ -338,15 +342,15 @@ async function patchAndBuildKaihen(opts = {}) {
       stockRoot = candidate;
       log(`[3/6] Using local stock kaiHEN folder: ${stockRoot}`);
     } else {
-      log(`[3/6] Downloading official kaiHEN ${KAIHEN_TAG} release...`);
-      const relZip = path.join(tmpRoot, `kaiHEN-${KAIHEN_TAG}.zip`);
+      log(`[3/6] Downloading official kaiHEN ${KAIHEN_RELEASE_TAG} base release (libs, hbmenu, OunceShell)...`);
+      const relZip = path.join(tmpRoot, `kaiHEN-${KAIHEN_RELEASE_TAG}.zip`);
       const sz = await downloadFile(KAIHEN_RELEASE_ZIP_URL, relZip);
       log(`  Downloaded ${(sz / 1024 / 1024).toFixed(2)} MB. Extracting...`);
       const relExt = path.join(tmpRoot, 'release');
       await extractZip(relZip, relExt);
       stockRoot = findDirContaining(relExt, ['bootstrap.bin', 'sdcard/kaihen/bin/hen/main']);
       if (!stockRoot) throw new Error('Official kaiHEN release archive layout not recognized (missing bootstrap.bin or sdcard/kaihen/bin/hen/main)');
-      log(`  Extracted stock release cleanly.`);
+      log(`  Extracted stock base release cleanly.`);
     }
 
     let outDir;
@@ -358,7 +362,7 @@ async function patchAndBuildKaihen(opts = {}) {
       outDir = DEFAULT_PATCHED_DIR;
     }
 
-    log(`[4/6] Downloading kaiHEN ${KAIHEN_TAG} source + staging KaiVesper meta.bin patch...`);
+    log(`[4/6] Downloading kaiHEN ${KAIHEN_TAG} (${KAIHEN_SRC_COMMIT.slice(0, 8)}) source + staging KaiVesper meta.bin patch...`);
     const srcZip = path.join(tmpRoot, 'kaihen-src.zip');
     await downloadFile(KAIHEN_SRC_ZIP_URL, srcZip);
     const srcExt = path.join(tmpRoot, 'src-ext');
@@ -384,7 +388,7 @@ async function patchAndBuildKaihen(opts = {}) {
       log(`  Bundled patch staged: ${pf} (${Buffer.byteLength(text)} B)`);
     }
 
-    log('[5/6] Applying patch and compiling Built-in LayeredFS + HEN inside Docker...');
+    log('[5/6] Applying patch and compiling kaiHEN v14 (libkaihen + ro + hen + bootstrap + attach) inside Docker...');
     const buildScript = [
       'set -eu',
       'cd /work/src',
@@ -396,11 +400,17 @@ async function patchAndBuildKaihen(opts = {}) {
       '    patch -p1 --batch --forward < "$p"',
       '  fi',
       'done',
-      'echo "  -> Compiling libkaihen + LayeredFS resident + hen/build/main..."',
+      'echo "  -> Compiling libkaihen + ro + hen (LayeredFS resident) + bootstrap + attach..."',
       'make -C libkaihen -j"$(nproc)"',
+      'make -C ro -j"$(nproc)"',
       'make -C hen -j"$(nproc)"',
+      'make -C bootstrap -j"$(nproc)"',
+      'make -C attach -j"$(nproc)"',
+      'cp bootstrap/build/bootstrap.bin /work/built/bootstrap.bin',
+      'cp ro/build/main /work/built/ro_main',
       'cp hen/build/main /work/built/hen_main',
-      'chmod 644 /work/built/hen_main',
+      'cp attach/build/subsdk /work/built/attach_subsdk',
+      'chmod 644 /work/built/bootstrap.bin /work/built/ro_main /work/built/hen_main /work/built/attach_subsdk',
       'echo "  -> Compilation succeeded! Resident size: $(stat -c%s layeredfs/build/builtin-resident.bin) / 32768 B"',
     ].join('\n');
     fs.writeFileSync(path.join(workDir, 'build.sh'), buildScript + '\n', 'utf8');
@@ -415,9 +425,14 @@ async function patchAndBuildKaihen(opts = {}) {
     ]);
     await runStreaming(runCmd.bin, runCmd.args);
 
+    const builtBoot = path.join(workBuilt, 'bootstrap.bin');
+    const builtRo = path.join(workBuilt, 'ro_main');
     const builtHen = path.join(workBuilt, 'hen_main');
-    if (!fs.existsSync(builtHen) || fs.statSync(builtHen).size < 1024) {
-      throw new Error(`Expected built binary missing or empty: ${builtHen}`);
+    const builtAttach = path.join(workBuilt, 'attach_subsdk');
+    for (const f of [builtBoot, builtRo, builtHen, builtAttach]) {
+      if (!fs.existsSync(f) || fs.statSync(f).size < 256) {
+        throw new Error(`Expected built binary missing or empty: ${f}`);
+      }
     }
 
     log(`[6/6] Assembling patched kaiHEN ${KAIHEN_TAG} release folder & checking ns2jb...`);
@@ -428,26 +443,46 @@ async function patchAndBuildKaihen(opts = {}) {
     }
 
     const henTargetRel = 'sdcard/kaihen/bin/hen/main';
+    const roTargetRel = 'sdcard/kaihen/bin/ro/main';
+    const attachTargetRel = 'sdcard/kaihen/bin/attach/subsdk';
     const sdHen = path.join(outDir, 'sdcard', 'kaihen', 'bin', 'hen', 'main');
-    fs.mkdirSync(path.dirname(sdHen), {recursive: true});
-    fs.copyFileSync(builtHen, sdHen);
+    const sdRo = path.join(outDir, 'sdcard', 'kaihen', 'bin', 'ro', 'main');
+    const sdAttach = path.join(outDir, 'sdcard', 'kaihen', 'bin', 'attach', 'subsdk');
+    for (const [src, dst] of [[builtHen, sdHen], [builtRo, sdRo], [builtAttach, sdAttach]]) {
+      fs.mkdirSync(path.dirname(dst), {recursive: true});
+      fs.copyFileSync(src, dst);
+    }
 
-    // Include bootstrap.bin at BOTH Civ VII paths:
+    // Install freshly compiled v14 bootstrap.bin at root AND BOTH Civ VII SD paths:
+    //  - bootstrap.bin                   (SmileBASIC / ns2jb)
     //  - sdcard/kaihen/bootstrap.bin     (SeanHeuc/Civ-Autoloader)
     //  - sdcard/kaihen/bin/bootstrap.bin (s8n/CivSwitchFS-kaiHEN v1.1/v4/v5/v6)
     const rootBoot = path.join(outDir, 'bootstrap.bin');
     const sdBoot = path.join(outDir, 'sdcard', 'kaihen', 'bootstrap.bin');
     const sdBinBoot = path.join(outDir, 'sdcard', 'kaihen', 'bin', 'bootstrap.bin');
-    if (fs.existsSync(rootBoot)) {
-      for (const dst of [sdBoot, sdBinBoot]) {
-        fs.mkdirSync(path.dirname(dst), {recursive: true});
-        fs.copyFileSync(rootBoot, dst);
-      }
+    for (const dst of [rootBoot, sdBoot, sdBinBoot]) {
+      fs.mkdirSync(path.dirname(dst), {recursive: true});
+      fs.copyFileSync(builtBoot, dst);
+    }
+
+    // Update sdcard/kaihen/system.json with "hen_reload": 1 (PR #65 HEN hot-reload manifest)
+    const sysJsonPath = path.join(outDir, 'sdcard', 'kaihen', 'system.json');
+    if (fs.existsSync(sysJsonPath)) {
+      try {
+        const sysJson = JSON.parse(fs.readFileSync(sysJsonPath, 'utf8'));
+        sysJson.version = KAIHEN_TAG;
+        sysJson.hen_reload = 1;
+        fs.writeFileSync(sysJsonPath, JSON.stringify(sysJson, null, 2) + '\n', 'utf8');
+      } catch {}
     }
 
     const meta = {
       tool: 'KaiVesper Prep',
       kaihenVersion: KAIHEN_TAG,
+      kaihenCommit: KAIHEN_SRC_COMMIT,
+      protocolVersion: 14,
+      pluginReload: true,
+      henHotReload: true,
       nativeLfs: true,
       metaMerge: true,
       looseIps: true,
@@ -456,6 +491,9 @@ async function patchAndBuildKaihen(opts = {}) {
       patches: PATCH_FILES,
       sha256: {
         [henTargetRel]: sha256File(sdHen),
+        [roTargetRel]: sha256File(sdRo),
+        'bootstrap.bin': sha256File(rootBoot),
+        [attachTargetRel]: sha256File(sdAttach),
       }
     };
     fs.writeFileSync(path.join(outDir, '.kaivesper-patched.json'), JSON.stringify(meta, null, 2) + '\n', 'utf8');
@@ -463,12 +501,14 @@ async function patchAndBuildKaihen(opts = {}) {
     await ensureNs2jb(null, log, {requireNewLayout: true});
 
     log('');
-    log('Patched binary installed (stock ro/main, bootstrap.bin, OunceShell preserved):');
+    log(`Patched kaiHEN ${KAIHEN_TAG} (protocol v14, commit ${KAIHEN_SRC_COMMIT.slice(0, 8)}) compiled cleanly:`);
     log(`  ${henTargetRel} : ${fs.statSync(sdHen).size} B (sha256 ${meta.sha256[henTargetRel].slice(0, 12)}...)`);
-    if (fs.existsSync(sdBoot)) log('  sdcard/kaihen/bootstrap.bin : ready for Civ VII semi-untethered (Civ-Autoloader)!');
-    log('  Features: Built-in LayeredFS + romfs.replace + FAT32 split + PR#47 S1/S2E fix + meta.bin merge + loose IPS');
+    log(`  ${roTargetRel}  : ${fs.statSync(sdRo).size} B (sha256 ${meta.sha256[roTargetRel].slice(0, 12)}...)`);
+    log(`  bootstrap.bin               : ${fs.statSync(rootBoot).size} B (Civ VII + SmileBASIC ready!)`);
+    log(`  ${attachTargetRel} : ${fs.statSync(sdAttach).size} B`);
+    log('  Features: PR #63 plugin-reload (v14) + PR #65 HEN hot-reload + PR #70 R-launch + Built-in LFS + meta.bin merge + loose IPS');
     log('');
-    log('DONE! Patched kaiHEN ready for Launch kaiHEN (SmileBASIC) or Install to SD (Civ VII):');
+    log('DONE! Patched kaiHEN ready for Launch kaiHEN (SmileBASIC) or Install to SD / MTP (Civ VII):');
     log(`  ${outDir}`);
     log('Reminder: Reboot your Switch 2 once if an older kaiHEN ran since last boot!');
     return outDir;
@@ -556,7 +596,7 @@ async function downloadLatestStockKaihen(opts = {}) {
   }
 }
 
-async function installKaihenToSd({kaihenDir, sdDrive, createCivSkipCheck = true}) {
+async function installKaihenToSd({kaihenDir, sdDrive = null, mtpPath = null, createCivSkipCheck = true}) {
   const log = msg => console.log(msg);
   const srcRoot = path.resolve(String(kaihenDir || DEFAULT_PATCHED_DIR).trim());
   const info = inspectKaihenDir(srcRoot);
@@ -566,15 +606,10 @@ async function installKaihenToSd({kaihenDir, sdDrive, createCivSkipCheck = true}
   const sdSrc = path.join(srcRoot, 'sdcard');
   if (!fs.existsSync(sdSrc)) throw new Error(`Missing sdcard/ subfolder inside: ${srcRoot}`);
 
+  const mtpStorage = String(mtpPath || '').trim();
+  const isMtp = Boolean(mtpStorage);
   const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
-  if (!letter) throw new Error('Select a MicroSD drive letter first.');
-  const sdDest = `${letter}:\\`;
-  if (!fs.existsSync(sdDest)) throw new Error(`MicroSD drive not found: ${sdDest}`);
-
-  log('========================================================');
-  log(`  KaiVesper Prep — Install kaiHEN to MicroSD (${sdDest})`);
-  log('  Compatible with Civ VII Semi-Untethered (Civ-Autoloader) & SmileBASIC');
-  log('========================================================');
+  if (!isMtp && !letter) throw new Error('Select a MicroSD drive letter or Switch 2 (MTP) first.');
 
   // Ensure bootstrap.bin exists at BOTH Civ VII paths before copying:
   //  - sdcard/kaihen/bootstrap.bin     (Civ-Autoloader)
@@ -590,6 +625,38 @@ async function installKaihenToSd({kaihenDir, sdDrive, createCivSkipCheck = true}
       }
     }
   }
+
+  if (isMtp) {
+    log('========================================================');
+    log('  KaiVesper Prep — Install kaiHEN to Switch 2 via MTP');
+    log('  Compatible with Civ VII Semi-Untethered (Civ-Autoloader) & SmileBASIC');
+    log('========================================================');
+    log(`Uploading sdcard/ from ${srcRoot} -> Switch 2 (MTP)...`);
+    await pushMtpTreeStream(mtpStorage, '', sdSrc, 'MTP install kaiHEN');
+    if (createCivSkipCheck) {
+      const tmpSkipDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-skip-'));
+      try {
+        const tmpSkip = path.join(tmpSkipDir, 'civswitchfs-skipcheck');
+        fs.writeFileSync(tmpSkip, '');
+        pushMtpFile(mtpStorage, 'kaihen', tmpSkip);
+        log('  Uploaded kaihen/civswitchfs-skipcheck (allows patched/custom kaiHEN with CivSwitchFS)');
+      } finally {
+        try { fs.rmSync(tmpSkipDir, {recursive: true, force: true}); } catch {}
+      }
+    }
+    log('');
+    log('DONE! Patched kaiHEN installed to Switch 2 via MTP (existing kaihen.ini, plugins, contents preserved).');
+    log('Reboot your Switch 2 once and boot kaiHEN (Civ VII Load Game or SmileBASIC)!');
+    return 'SD:/kaihen';
+  }
+
+  const sdDest = `${letter}:\\`;
+  if (!fs.existsSync(sdDest)) throw new Error(`MicroSD drive not found: ${sdDest}`);
+
+  log('========================================================');
+  log(`  KaiVesper Prep — Install kaiHEN to MicroSD (${sdDest})`);
+  log('  Compatible with Civ VII Semi-Untethered (Civ-Autoloader) & SmileBASIC');
+  log('========================================================');
 
   let copiedFiles = 0;
   let copiedBytes = 0;

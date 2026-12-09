@@ -54,7 +54,9 @@ function pushLog(stream, text) {
     if (!line) continue;
     const pm = line.match(/^\[KV_PROG\]\s*(\d+)\|(.*)$/);
     if (pm) {
-      job.progress = {pct: Math.min(100, Math.max(0, Number(pm[1]))), detail: pm[2].trim()};
+      const rawPct = Math.min(100, Math.max(0, Number(pm[1])));
+      const pct = job.status === 'running' ? Math.min(99, rawPct) : rawPct;
+      job.progress = {pct, detail: pm[2].trim()};
       broadcast('progress', job.progress);
       continue;
     }
@@ -69,14 +71,15 @@ function pushLog(stream, text) {
     if (wm) {
       const done = Number(wm[1]), tot = Number(wm[2]);
       if (tot > 0) {
-        job.progress = {pct: Math.min(100, Math.round((done / tot) * 100)), detail: `Packing romfs.bin: ${done} / ${tot} files`};
+        const pct = Math.min(job.status === 'running' ? 99 : 100, Math.round((done / tot) * 100));
+        job.progress = {pct, detail: `Packing romfs.bin: ${done} / ${tot} files`};
         broadcast('progress', job.progress);
       }
     } else {
       const mm = line.match(/^\[(\d+)\/(\d+)\]\s+Reading exefs\/ for (.+) over MTP/);
       if (mm) {
         const cur = Number(mm[1]), tot = Number(mm[2]);
-        job.progress = {pct: Math.min(100, Math.round(((cur - 0.5) / tot) * 100)), detail: `MTP (${cur}/${tot}): ${mm[3]}`};
+        job.progress = {pct: Math.min(99, Math.round(((cur - 0.5) / tot) * 100)), detail: `MTP (${cur}/${tot}): ${mm[3]}`};
         broadcast('progress', job.progress);
       }
     }
@@ -256,7 +259,10 @@ function startWorker(scriptName, flag, payload, kind) {
     job.proc = null;
     job.status = code === 0 ? 'done' : 'error';
     if (code === 0 && job.progress) {
-      job.progress = {pct: 100, detail: job.progress.detail.replace(/ETA .+$/, 'Done')};
+      const doneDetail = /ETA .+$/.test(job.progress.detail)
+        ? job.progress.detail.replace(/ETA .+$/, 'Done')
+        : `${job.progress.detail} · Done`;
+      job.progress = {pct: 100, detail: doneDetail};
     } else if (code !== 0) {
       job.progress = null;
     }

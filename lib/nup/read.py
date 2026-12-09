@@ -13,6 +13,7 @@ import hashlib
 import mmap
 import os
 import struct
+import sys
 from typing import TYPE_CHECKING
 
 from . import format as F
@@ -174,6 +175,39 @@ class NupReader:
             if first + count > slot_total:
                 raise F.NupError(f"child range out of bounds for dir {name!r}")
             used += count
+        if used < slot_total:
+            # Recover .nup containers produced by third-party packers that wrote
+            # children[] slots for a directory (e.g. 'romfs') but left child_count=0.
+            # Only apply when the zero-count gaps account for 100% of missing slots
+            # with zero overlap and valid node indices.
+            max_node = self.dir_count + self.file_count
+            occupied = bytearray(slot_total)
+            for _name, first, count in self.dirs:
+                if count:
+                    occupied[first:first + count] = b"\x01" * count
+            repairs: list[tuple[int, bytes, int, int]] = []
+            recovered = 0
+            for idx, (name, first, count) in enumerate(self.dirs):
+                if count != 0:
+                    continue
+                nxt = self.dirs[idx + 1][1] if idx + 1 < len(self.dirs) else slot_total
+                if nxt <= first or nxt > slot_total:
+                    continue
+                if any(occupied[first:nxt]):
+                    continue
+                if any(c >= max_node for c in self.children[first:nxt]):
+                    continue
+                gcount = nxt - first
+                repairs.append((idx, name, first, gcount))
+                recovered += gcount
+            if repairs and used + recovered == slot_total:
+                for idx, name, first, gcount in repairs:
+                    self.dirs[idx] = (name, first, gcount)
+                used = slot_total
+                sys.stderr.write(
+                    f"nup: warning: recovered {len(repairs)} dir(s) with missing child_count "
+                    f"({recovered} child slot(s) restored)\n"
+                )
         if used != slot_total:
             raise F.NupError(f"child slots used {used} != total {slot_total}")
         for p in self.packages:

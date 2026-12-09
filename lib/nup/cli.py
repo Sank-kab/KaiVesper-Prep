@@ -174,7 +174,50 @@ def _cmd_extract(args: argparse.Namespace) -> int:
                 print(f"extract: {args.subtree!r} is a file; use the tree root", file=sys.stderr)
                 return 1
             src_dir = ref.index
-        n = extract_tree(r, args.dest, src_dir)
+        if os.environ.get("KV_PREP_PROGRESS") == "1" and (args.subtree or "").lower() == "romfs":
+            total_files = 0
+            total_bytes = 0
+            walk_stack = [src_dir]
+            while walk_stack:
+                di = walk_stack.pop()
+                for child in iter_children(r, di):
+                    if child.is_dir:
+                        walk_stack.append(child.index)
+                    else:
+                        total_files += 1
+                        total_bytes += r.files[child.index][1]
+            t0 = time.monotonic()
+            state = [0, 0, 0.0, -1]  # [done_bytes, done_files, last_report, last_pct]
+
+            def emit_extract(force: bool = False) -> None:
+                now = time.monotonic()
+                done_b, done_f, last_rep, last_pct = state
+                pct = min(99, int((done_b * 99) // total_bytes)) if total_bytes > 0 else (min(99, int((done_f * 99) // total_files)) if total_files > 0 else 99)
+                if not force and pct < last_pct + 2 and (now - last_rep) < 0.7:
+                    return
+                elapsed = max(0.1, now - t0)
+                mbps = (done_b / 1048576.0) / elapsed
+                rem = max(0, int(((total_bytes - done_b) / 1048576.0) / mbps)) if (mbps > 0.1 and total_bytes > done_b) else 0
+                eta = f"{rem // 60}m {rem % 60}s" if rem >= 60 else f"{rem}s"
+                sz = f"{done_b / 1073741824.0:.2f} / {total_bytes / 1073741824.0:.2f} GB" if total_bytes >= 512 * 1024 * 1024 else f"{done_b / 1048576.0:.1f} / {total_bytes / 1048576.0:.1f} MB"
+                print(f"[KV_PROG] {pct}|Extracting RomFS from .nup: {sz} ({done_f}/{total_files} files) · {mbps:.0f} MB/s · ETA {eta}", flush=True)
+                state[2] = now
+                state[3] = pct
+
+            def on_file(cnt: int, _node: NodeRef) -> None:
+                state[1] = cnt
+                if cnt % 200 == 0:
+                    emit_extract(False)
+
+            def on_bytes(nb: int) -> None:
+                state[0] += nb
+                emit_extract(False)
+
+            emit_extract(True)
+            n = extract_tree(r, args.dest, src_dir, progress=on_file, on_bytes=on_bytes)
+            emit_extract(True)
+        else:
+            n = extract_tree(r, args.dest, src_dir)
         print(f"extract: {n} files -> {args.dest}")
     return 0
 

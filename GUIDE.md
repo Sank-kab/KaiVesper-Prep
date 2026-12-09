@@ -12,7 +12,7 @@ Welcome! This step-by-step tutorial walks you through setting up **KaiVesper** (
 1. [What You Need Before Starting](#1-what-you-need-before-starting)
 2. [How It Works (In Plain English)](#2-how-it-works-in-plain-english)
 3. [Step 1 — Download & Open KaiVesper-Prep on Windows](#step-1--download--open-kaivesper-prep-on-windows)
-4. [Step 2 — Set Up `kaiHEN 20261201.1` & Install `kaivesper.nro`](#step-2--set-up-kaihen-202612011--install-kaivespernro)
+4. [Step 2 — Set Up `kaiHEN 20261208-v14` & Install `kaivesper.nro`](#step-2--set-up-kaihen-20261208-v14--install-kaivespernro)
 5. [Step 3 — Prepare Your Games onto the MicroSD](#step-3--prepare-your-games-onto-the-microsd)
 6. [Step 4 — Pick Your Hosts on Switch 2 (First Time Only)](#step-4--pick-your-hosts-on-switch-2-first-time-only)
 7. [Step 5 — Launch & Hot-Swap Games (Zero Reboots!)](#step-5--launch--hot-swap-games-zero-reboots)
@@ -38,7 +38,7 @@ Welcome! This step-by-step tutorial walks you through setting up **KaiVesper** (
 1. **Node.js 18+ (LTS)** — https://nodejs.org *(required to run KaiVesper-Prep)*.
 2. **Python 3.9+** — https://www.python.org/downloads/ *(required for `.nup` extraction and PC-side `romfs.bin` packing)*.
    - **Important during Python setup:** check the box **"Add python.exe to PATH"** on the first installer screen!
-3. **Docker Desktop** — https://www.docker.com/products/docker-desktop/ *(recommended so KaiVesper-Prep can build our enhanced `kaiHEN 20261201.1` with `meta.bin` auto-merge. If you prefer not to install Docker, you can still use **Download Stock kaiHEN 20261201.1 (No Docker)**).*
+3. **Docker Desktop** — https://www.docker.com/products/docker-desktop/ *(recommended so KaiVesper-Prep can build our enhanced `kaiHEN 20261208-v14` with PR #63/#65/#70 protocol v14 + `meta.bin` auto-merge. If you prefer not to install Docker, you can still use **Download Stock kaiHEN 20261201.1 (No Docker)**).*
 4. **WSL2 + Node.js inside WSL** *(ONLY needed if you boot kaiHEN via **SmileBASIC**; NOT needed for Civ VII Semi-Untethered or preparing games)*.
 
 ---
@@ -65,13 +65,13 @@ Instead of modifying installed console titles, **kaiHEN LayeredFS** temporarily 
 
 ---
 
-## Step 2 — Set Up `kaiHEN 20261201.1` & Install `kaivesper.nro`
+## Step 2 — Set Up `kaiHEN 20261208-v14` & Install `kaivesper.nro`
 
 Open **Tab 3 — `kaiHEN (Patch & Launch)`** inside KaiVesper-Prep.
 
-### 2A. Build or Download `kaiHEN 20261201.1`
-- **Recommended (if Docker Desktop is running):** click **`Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)`**.
-  - On the very first run, Docker downloads the toolchain (~1–2 minutes) and builds our enhanced `kaiHEN 20261201.1` with automatic **`meta.bin` memory/flag merging** (`RemoteMemorySize`, `SystemResourceSize`, `MainThreadStackSize`, `EnableAliasRegionExtraSize`, 32-bit SW1), loose-`exefs/` IPS mods, and the PR #47 R-launch fix.
+### 2A. Build or Download `kaiHEN`
+- **Recommended (if Docker Desktop is running):** click **`Patch & Build kaiHEN 20261208-v14 (v14 + LFS + meta.bin + Civ)`**.
+  - On the very first run, Docker downloads the toolchain (~1–2 minutes) and builds our enhanced `kaiHEN 20261208-v14` (protocol v14: PR #63 plugin reload + PR #65 HEN hot-reload + PR #70 R-launch fix) with automatic **`meta.bin` memory/flag merging** (`RemoteMemorySize`, `SystemResourceSize`, `MainThreadStackSize`, `EnableAliasRegionExtraSize`, 32-bit SW1), loose-`exefs/` IPS mods, and the PR #47 R-launch fix.
 - **Alternative (No Docker):** click **`Download Stock kaiHEN 20261201.1 (No Docker)`**. Large `romfs.bin` games still load fast via `romfs.replace`, though some games that require larger memory budgets than your Host may need the patched build.
 
 ### 2B. Install `kaivesper.nro` onto your MicroSD
@@ -96,13 +96,13 @@ Open **Tab 3 — `kaiHEN (Patch & Launch)`** inside KaiVesper-Prep.
 5. Wait until the indicator turns green (**`kaiHEN Active!`**), then close SmileBASIC and launch a Switch 2 game while holding **`R`** *(2nd launch opens **hbmenu → KaiVesper**)*.
 
 > [!TIP]
-> If you previously ran an older version of `kaiHEN` since your last reboot, **restart your Switch 2 once** before launching the new `kaiHEN 20261201.1`.
+> If you previously ran an older version of `kaiHEN` since your last reboot, **restart your Switch 2 once** before launching the new `kaiHEN 20261208-v14`.
 
 ---
 
 ## Step 3 — Prepare Your Games onto the MicroSD
 
-Insert your microSD card into your PC's card reader (recommended for fast multi-GB transfers; USB MTP is best for quick patching/updates, not multi-GB `romfs.bin` copies).
+Insert your microSD card into your PC's card reader **or** connect Switch 2 over USB running **[`Kai-MTP`](https://github.com/Sank-kab/Kai-MTP)** (USB 3.0 Turbo up to **~200 MiB/s**) or **OunceMTP**.
 
 ### Option A — From an unencrypted `.nup` package (Tab 1)
 1. Open **Tab 1 — `Extract .nup`**.
@@ -207,9 +207,10 @@ Safely eject the microSD card and put it back into your Switch 2.
 - Profiles extracted from `.nup` files or folders with `control/` get `icon.jpg` automatically.
 - If a game shows a 2-letter monogram instead of artwork, drop any **`256×256` baseline (non-progressive) RGB JPEG** named `icon.jpg` into that game's folder (`SD:/ns2jb-modloader/<sw2|sw1>/<game>/icon.jpg`).
 
-### Updating Without Removing Your MicroSD (OunceMTP / `kai-mtp`)
-- Run **OunceMTP** or **`kai-mtp`** on your Switch 2 and connect a USB-C cable to your Windows PC.
+### Installing & Updating Without Removing Your MicroSD (`Kai-MTP` USB 3.0 / `OunceMTP`)
+- Run **[`Kai-MTP`](https://github.com/Sank-kab/Kai-MTP)** *(recommended — USB 3.0 Turbo up to ~200 MiB/s with zero drivers/Zadig!)* or **OunceMTP** on your Switch 2 and connect a USB-C cable to your Windows PC.
 - In KaiVesper-Prep, click **`↻`** next to **MicroSD Drive** and pick **`MTP: Nintendo Switch 2 (SD Card)`**.
+- Direct USB MTP now works across **Tab 1 (`.nup`)**, **Tab 2 (`ExeFS + RomFS`, with zero-duplicate streaming for ready `romfs.bin` / `romfs/`)**, **Tab 3 (`Install kaiHEN to SD`)**, **`Patch Existing SD Games`**, **`Update kaivesper.nro`**, and **`Backup Saves`**!
 - You can now run **`Patch Existing SD Games`**, **`Update kaivesper.nro`**, and **`Backup Saves`** straight over USB! *(Use a physical MicroSD reader for multi-GB `romfs.bin` transfers.)*
 
 ---
@@ -218,7 +219,7 @@ Safely eject the microSD card and put it back into your Switch 2.
 
 1. **(Optional) Back up saves:** click **`Backup Saves`** in KaiVesper-Prep.
 2. **Update both apps:** download **`KaiVesper-Prep v0.7.0-beta`** and update **`kaivesper.nro`** (`SD:/switch/kaivesper.nro` or 1-click **`Update kaivesper.nro`**).
-3. **Rebuild patched `kaiHEN 20261201.1` *(recommended even coming from `v0.6.x`!)*:** click **`Patch & Build kaiHEN 20261201.1`** in Tab 3 (and **`Install kaiHEN to SD`** if using Civ VII), then **reboot your Switch 2 once** so the new bidirectional `RemoteMemorySize` / `SystemResourceSize` & XOM/ShadowStack merge loads cleanly.
+3. **Rebuild patched `kaiHEN 20261208-v14` *(recommended!)*:** click **`Patch & Build kaiHEN 20261208-v14`** in Tab 3 (and **`Install kaiHEN to SD`** via MicroSD or USB MTP if using Civ VII), then **reboot your Switch 2 once** so protocol v14 (PR #63/#65/#70) and bidirectional `RemoteMemorySize` / `SystemResourceSize` & XOM/ShadowStack merge load cleanly.
 4. **Re-patch existing SD games & re-activate active titles:** select your MicroSD (or USB MTP) and click **`Patch Existing SD Games`** (takes seconds — never touches `romfs.bin`). Then in **KaiVesper** on Switch 2, re-select your active game so the new `v0.7.0-beta` Stand-in module is injected. *(If a Switch 2 game pre-baked by `v0.6.0-beta` still closes on launch due to an older non-BTI `ProfanityFilter` patch, either disable its `.ips32` in KaiVesper's `[>]` Patch Manager or restore a clean `exefs/sdk` and re-patch.)*
 5. **Check your 3 Host slots:** open KaiVesper → **Hosts** (`[R]`) and confirm your `SW1`, native `SW2`, and `S2E` Hosts *(avoid `Host requires NSO/Online Auth` titles; `Manual Logo`, `StartupUserAccount=0`, `VideoCapture=0`, and mismatched memory budgets are now handled automatically!)*.
 6. **Launch:** your old saves in `/vesper/saves/` automatically migrate to `/vesper/sd_saves/` on first launch!
@@ -230,12 +231,12 @@ Safely eject the microSD card and put it back into your Switch 2.
 - **"The software was closed because an error occurred" right on launch:**
   1. Check you matched the right Host class: **native SW2 games need a native `SW2` Host**, **Switch 2 Editions need an `S2E` Host**, and **SW1 games need an `SW1` Host**.
   2. Run **`Patch Existing SD Games`** in KaiVesper-Prep `v0.7.0-beta` (scans `main` + `subsdk0..9`, fixes Switch 2 `paciasp` BTI stubs, and refreshes `meta.bin` / `vesper.info`).
-  3. Make sure you are running our **patched `kaiHEN 20261201.1`** rebuilt with KaiVesper-Prep `v0.7.0-beta` (check **Saves & System** in KaiVesper — it should say **`Patched (MetaMerge + DirectRomfs)`**).
+  3. Make sure you are running our **patched `kaiHEN 20261208-v14`** rebuilt with KaiVesper-Prep `v0.7.1-beta` (check **Saves & System** in KaiVesper — it should say **`Patched (MetaMerge + DirectRomfs)`**).
   4. Try switching to a full-sized offline retail **`Best Host`** in the **Hosts** tab (avoid NSO online-auth apps; titles requiring special hardware/CUDA/TensorRT kernel capabilities may still require a Host whose signed `KAC` grants them).
 - **Nintendo / Switch boot logo stays stuck over the game:**
   - Make sure **Service Stand-in** is **`ON`** in **Saves & System** (`v0.7.0-beta` automatically invokes `FinishStartupLogo` on `Manual Logo` Hosts), or run **`Patch Existing SD Games`** in KaiVesper-Prep `v0.7.0-beta`.
 - **"Old stock kaiHEN detected" or "Stock LFS (Limited)":**
-  - Rebuild patched `kaiHEN 20261201.1` in KaiVesper-Prep Tab 3, install/launch it, and reboot your Switch 2 once before launching it.
+  - Rebuild patched `kaiHEN 20261208-v14` in KaiVesper-Prep Tab 3, install/launch it, and reboot your Switch 2 once before launching it.
 - **Game has no cover icon (only 2 letters):**
   - Place a `256×256` **baseline (non-progressive)** JPEG named `icon.jpg` inside the game's folder. Progressive JPEGs are not supported by the lightweight NRO decoder.
 - **SmileBASIC `Launch kaiHEN` won't connect from Switch 2:**

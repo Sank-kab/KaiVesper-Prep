@@ -1,6 +1,6 @@
 # KaiVesper Prep
 
-**Windows Native `.nup`, Unencrypted `ExeFS / RomFS` & `kaiHEN` Patch/Launch Tool** — by **sank-kab** *(v0.7.0-beta)*
+**Windows Native `.nup`, Unencrypted `ExeFS / RomFS` & `kaiHEN` Patch/Launch Tool** — by **sank-kab** *(v0.7.1-beta)*
 
 > [!TIP]
 > ### New to KaiVesper? Start Here — Complete Step-by-Step Beginner's Guide!
@@ -37,8 +37,8 @@
 ---
 
 > [!IMPORTANT]
-> ### Upgrading to `v0.7.0-beta` (`kaiHEN 20261201.1` Bidirectional `meta.bin` Merge + `KaiVesper v0.7.0-beta`)
-> Coming from **`v0.6.x`**, `v0.5.x`, `v0.4.x`, or `v0.3.x`? Your existing games and saves are preserved — follow the steps in **[How to Upgrade from Older Versions](#how-to-upgrade-from-older-versions-v06x--v05x--v04x--v03x)** below. **Important:** rebuild patched `kaiHEN 20261201.1` in Tab 3 and **reboot your Switch 2 once** so the new bidirectional `RemoteMemorySize` / `SystemResourceSize` & XOM/ShadowStack merge takes effect!
+> ### Upgrading to `v0.7.1-beta` (Full Direct USB MTP + `Kai-MTP` USB 3.0 Turbo + `kaiHEN 20261208-v14` PR #63/#65/#70)
+> Coming from **`v0.7.0-beta`**, `v0.6.x`, `v0.5.x`, or older? Your existing games and saves are preserved — follow **[How to Upgrade from Older Versions](#how-to-upgrade-from-older-versions-v070--v06x--v05x--v04x--v03x)** below. **Tip:** rebuild patched `kaiHEN 20261208-v14` in Tab 3 (now compiles all 5 components from `ouncebrew/kaihen` `75b2ab1c` with PR #63 plugin-reload v14 + PR #65 HEN hot-reload + PR #70 + bidirectional `meta.bin` auto-merge), install it directly via MicroSD or USB MTP, and **reboot your Switch 2 once**!
 
 ---
 
@@ -47,35 +47,41 @@
 1. **Tab 1 — Extract `.nup` to MicroSD (`ExeFS + RomFS + AOC`):**
    - Automatically detects **Switch 2 (`04...`)**, **Switch 2 Edition (`04...001`, writing `is_s2e=1` to `vesper.info`)**, and **Switch 1 (`01...`)** packages from Title ID, and extracts any bundled **AOC / Upgrade Pack** packages into `aoc_XXX.romfs.bin`.
    - Full Unicode / UTF-8 filename support in native Windows pickers (handles special characters like en-dashes `–` cleanly).
-   - Extracts clean unencrypted `NSO0` executables into `exefs/` (skipping `main.npdm` while exporting only its 128-byte unsigned `META` header to `exefs/meta.bin` so patched `kaiHEN 20261201.1` automatically merges `RemoteMemorySize`, `SystemResourceSize`, `MainThreadStackSize`, `EnableAliasRegionExtraSize`, and 32-bit flags into any Host's signed `main.npdm`).
-   - **Universal SDK Auto-Patcher (`exefs_patches/<sdkBuildId>.ips32` + Pre-Baked `exefs/sdk`):**
-     - Scans **`main` + `subsdk0..9`** (properly catching Unity/`il2cpp` and multi-module titles).
+   - **Automatic `.nup` TOC gap recovery:** transparently recovers uncorrupted `.nup` containers produced by third-party packers that left a directory's `child_count = 0` while all child slots remain intact (exact SHA-256 verified TOC).
+   - Extracts clean unencrypted `NSO0` executables into `exefs/` (skipping `main.npdm` while preserving any existing `exefs/meta.bin` or exporting the 128-byte unsigned `META` header from `main.npdm` / `.nup` `TLV_NPDM`, with a synthetic `0x51` Switch 2 fallback when absent).
+   - **Universal SDK Auto-Patcher (`exefs_patches/<sdkBuildId>.ips32` + Pre-Baked `exefs/sdk` — unified across all modes):**
+     - Scans **`main` + `subsdk0..9`** (catching Unity/`il2cpp` and multi-module titles) and automatically skips 32-bit ARM32 Switch 1 NSOs.
      - **`FinishStartupLogo` micro-patch:** detects games that never call `nn::oe::FinishStartupLogo()` — **including dynamic `nn::ro::LoadModule` titles** — and injects a PAC-safe tail-call (`ret`, `retab`, and `retaa`, including leaf functions) so startup logos dismiss cleanly even on `Manual Logo` Hosts.
-     - **`MountTemporaryStorage -> RamDisk` trampoline:** redirects temporary storage mounts to a userland `nn::fs::MountRamDisk` buffer (zero NACP quota required). `MountCacheStorage -> RamDisk` is now opt-in (off by default) so KaiVesper's SD Direct Saves keeps Cache storage persistent on microSD without wasting 16 MiB RAM.
+     - **`MountTemporaryStorage -> RamDisk` trampoline (PAC/BTI-safe for `pacibsp`/`paciasp`/`bti`):** redirects temporary storage mounts to a userland `nn::fs::MountRamDisk` buffer (zero NACP quota required). `MountCacheStorage -> RamDisk` is opt-in (off by default) so KaiVesper's SD Direct Saves keeps Cache storage persistent on microSD without wasting 16 MiB RAM.
      - **`ProfanityFilter(ngc-bypass)` (BTI-safe for `paciasp`/`pacibsp`/`bti`):** prevents crashes on Switch 2 BTI pages when a Host lacks `ngc:u`.
-     - **Complete `meta.bin` export:** exports real 128-byte `META` headers from `main.npdm` or `.nup` `TLV_NPDM`, and generates complete `0x51` synthetic Switch 2 `meta.bin` headers when absent.
-     - **Direct `exefs/sdk` Baking (`bakeIps32IntoNso`):** decompresses ZBIC/LZ4 `exefs/sdk` and bakes all SDK compatibility patches straight into an uncompressed `NSO0`, guaranteeing full compatibility on **both** `kaiHEN 20261128.1+` / `20261201.1+` Built-in LayeredFS and legacy `kaiHEN 20261117.1`.
-   - Merges Base + Update (or Switch 1 + Switch 2 Edition) RomFS and packs a ready-to-load `romfs.bin` directly onto your MicroSD (`<SD>:\ns2jb-modloader\sw2\<name>\` or `sw1\<name>\`), with an optional **FAT32 4 GB split (`romfs.bin/00`, `01`, …)** checkbox for `kaiHEN 20261201+` *(experimental — not yet tested on physical FAT32 microSD hardware)*.
-2. **Tab 2 — Install Unencrypted `ExeFS + RomFS` (`Switch 1`, `Switch 2` & `Switch 2 Edition` → MicroSD):**
+     - **Direct `exefs/sdk` Baking (`bakeIps32IntoNso`):** decompresses ZBIC/LZ4 `exefs/sdk` and bakes all SDK compatibility patches straight into an uncompressed `NSO0`, guaranteeing full compatibility on **both** `kaiHEN 20261128.1+` / `20261208-v14` Built-in LayeredFS and legacy `kaiHEN 20261117.1`.
+   - Merges Base + Update (or Switch 1 + Switch 2 Edition) RomFS and packs a ready-to-load `romfs.bin` directly onto your MicroSD **or connected Switch 2 via USB MTP / `Kai-MTP` USB 3.0** (`<SD>:\ns2jb-modloader\sw2\<name>\` or `sw1\<name>\`), with an optional **FAT32 4 GB split (`romfs.bin/00`, `01`, …)** checkbox *(experimental — not yet tested on physical FAT32 microSD hardware)*.
+2. **Tab 2 — Install Unencrypted `ExeFS + RomFS` (`Switch 1`, `Switch 2` & `Switch 2 Edition` → MicroSD or USB MTP):**
    - Supports **Switch 2 (`/sw2/`)**, **Switch 2 Edition dual-folder dumps (`game_switch1/` + `game_switch2/` + `dlc/`)**, **`base/` + `updates/<ver>/` dumps**, and **Switch 1 (`/sw1/`)** unencrypted folders.
    - **Quick-Pick Auto-Detect:** select a parent game folder to auto-fill `exefs/`, `romfs/` (or `romfs.bin`), base RomFS merge, `dlc/` → `aoc_XXX.romfs.bin`, `exefs_patches/`, `sw1`/`sw2`/`is_s2e` metadata, and profile name.
-   - Exports `exefs/meta.bin`, `icon.jpg`, and `vesper.info`, applies and pre-bakes the universal SDK auto-patches, optionally packs loose `romfs/` into `romfs.bin` on PC, and optionally splits >4 GB images for FAT32 *(experimental — untested on physical FAT32)*.
-3. **1-Click `Patch Existing SD Games`, Direct USB / OunceMTP Tools & Live Progress Bar:**
-   - **MicroSD Card Reader:** scans every game profile already on `<SD>:\ns2jb-modloader\` (`sw2/`, `sw1/`, `contents/`) **and** any currently `ACTIVE` game staged inside `<SD>:\kaihen\contents\<TID>\`, baking all SDK compatibility patches into `exefs/sdk` and updating `exefs/meta.bin` / `vesper.info` **in place** — without re-extracting or re-copying multi-gigabyte `romfs.bin` images!
-   - **Direct Switch 2 USB / OunceMTP (`kai-mtp`):** uses native Windows WPD COM API with proper `WPD_OBJECT_FORMAT_ASSOCIATION` folder creation and automatic self-healing for `exefs_patches/`. Supports 1-click **`Patch Existing SD Games`**, **`Update kaivesper.nro`**, and **`Backup Saves`** directly over USB — **zero microSD removal required**!
+   - Copies any user `exefs_patches/` **before** generating and pre-baking the universal v0.7.0+ SDK auto-patches so freshly generated patches always take precedence without losing custom mods.
+   - **Zero-Duplicate Direct MTP Streaming:** when uploading directly to Switch 2 over USB MTP, pre-built `romfs.bin` / `aoc_*.romfs.bin` files and loose `romfs/` folders stream straight from their original PC path without creating redundant multi-GB temporary copies.
+3. **1-Click `Patch Existing SD Games`, Native `Kai-MTP` USB 3.0 Turbo Engine & Honest Live Progress Bar:**
+   - **MicroSD Card Reader:** scans every game profile already on `<SD>:\ns2jb-modloader\` (`sw2/`, `sw1/`, `contents/`) **and** any currently `ACTIVE` game staged inside `<SD>:\kaihen\contents\<TID>\`, baking all SDK compatibility patches into `exefs/sdk` and updating `exefs/meta.bin` / `vesper.info` (including `subsdk0..9` static scan, `rem_mem_mb`, and `device_save`) **in place** — without re-extracting or re-copying multi-gigabyte `romfs.bin` images!
+   - **Full Direct Switch 2 USB MTP + Native [`Kai-MTP`](https://github.com/Sank-kab/Kai-MTP) USB 3.0 Turbo Engine:**
+     - Works across **every tab** — **Tab 1 (`.nup` extract & upload)**, **Tab 2 (`ExeFS + RomFS` direct upload)**, **Tab 3 (`Install kaiHEN to SD`)**, **`Patch Existing SD Games`**, **`Update kaivesper.nro`**, and **`Backup Saves`** — **zero microSD removal & zero Zadig/drivers required**!
+     - Auto-detects **`Kai-MTP` v3.0** via `OP_TurboInfo` (`0x9F07`): checks free SD space up front, pre-allocates files natively via Horizon OS `FsFile` (> 4 GiB exFAT native), and streams **64 MiB chunks with 4 MiB double-buffered WPD DMA** over **USB 3.0 SuperSpeed** (up to **~200 MiB/s** on cable) or 8 MiB chunks on USB 2.0.
+     - Automatically falls back to native 64-bit Windows WPD `IStream` (`pushtree` / `push`, cached folder enumeration, `WPD_OBJECT_FORMAT_ASSOCIATION`) on stock **`OunceMTP`** or other MTP servers.
    - **`Patch Local Folder...`:** also lets you patch any local PC folder (`exefs/`, a single game profile, `sw2/`, or `ns2jb-modloader/`).
-   - **1-Click `Update kaivesper.nro` & `Backup Saves` (top bar):** downloads the latest official `kaivesper.nro` release from GitHub directly to `/switch/kaivesper.nro` (SD or OunceMTP), and backs up both `/vesper/sd_saves/` and legacy `/vesper/saves/` to `%USERPROFILE%\.kaivesper-prep\save-backups\` with one click.
-   - **Live Progress Bar:** displays real-time `%`, GB transferred, MB/s speed, and ETA during `romfs.bin` copy, RomFS packing, and MTP scanning.
+   - **1-Click `Update kaivesper.nro` & `Backup Saves` (top bar):** downloads the latest official `kaivesper.nro` release from GitHub directly to `/switch/kaivesper.nro` (SD or USB MTP), and backs up both `/vesper/sd_saves/` and legacy `/vesper/saves/` to `%USERPROFILE%\.kaivesper-prep\save-backups\` with one click.
+   - **Byte-Accurate Live Progress Bar:** tracks real-time `%`, GB/MB transferred, file count, `MB/s` speed, and `ETA` across `.nup` RomFS extraction, `romfs.bin` / AOC packing, FAT32 splitting, and USB MTP uploads — capped at `99%` while running and reaching `100%` only when the entire operation truly finishes.
 4. **Tab 3 — `kaiHEN (Patch & Launch)`:**
-   - **1-Click `Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)` *(Recommended)*:** automatically downloads official `ouncebrew/kaihen` (`20261201.1`), applies KaiVesper's bundled patch (`patches/kaivesper-20261201.1-meta-merge.patch`), compiles `hen/main` inside Docker (`ounce-devkit:latest`, auto-built on first run if missing), and assembles `%USERPROFILE%\.kaivesper-prep\kaiHEN-20261201.1-kaivesper-patched` with:
+   - **1-Click `Patch & Build kaiHEN 20261208-v14 (v14 + LFS + meta.bin + Civ)` *(Recommended)*:** automatically downloads `ouncebrew/kaihen` commit `75b2ab1c` (protocol **v14**) + official `20261201.1` runtime base (`hbmenu.nro`, `OunceShell`, shared libs), applies KaiVesper's bundled patch (`patches/kaivesper-20261208-v14-meta-merge.patch`), compiles all 5 coordinated components (**`libkaihen` + `ro/main` + `hen/main` + `bootstrap.bin` + `attach/subsdk`**) inside Docker (`ounce-devkit:latest`, auto-built on first run if missing), sets `"hen_reload": 1` in `system.json`, and assembles `%USERPROFILE%\.kaivesper-prep\kaiHEN-20261208-v14-kaivesper-patched` with:
+     - **Upstream PR #63 (`feature/plugin-reload`, protocol v14)** — start, stop, and restart plugins without rebooting the console,
+     - **Upstream PR #65 (`feature/hen-hot-reload`) & PR #70 (`fix/reload-audit` + R-launch fix)** — reload `kaiHEN` without rebooting + clean R-hold detection,
      - **`exefs/meta.bin` Bidirectional Dynamic `main.npdm` Auto-Merge** (grows **and** shrinks `RemoteMemorySize` (`0x10`) and `SystemResourceSize` (`0x14`) to match the target title's exact budget, clears `OptimizeMemoryAllocation` (`0x10`) when `0x14 == 0`, decouples `DisableDeviceAddressSpaceMerge` (`0x20`), clears XOM `PreventCodeReads` (`0x0C & 0x80`) and FW 23 `EnableShadowStack` (`0x0D & 0x01`), merges `MainThreadStackSize`, `EnableAliasRegionExtraSize`, and SW1 `32↔64-bit` / `36→39-bit` flags — while strictly preserving the Host's signed `ACID`/`ACI0`),
      - **PR #47 Switch 1 / Switch 2 Edition R-launch fix** (recommended for Civ VII Semi-Untethered),
      - **Loose-`exefs/` IPS Patch Support** (`.ips` / `.ips32` / `.pchtxt` mods apply to loose `exefs/` files as well),
-     - Plus `20261201.1`'s native **`romfs.replace`**, **`kaihen.ini`**, and **FAT32 split `romfs.bin/`**!
+     - Plus native **`romfs.replace`**, **`kaihen.ini`**, and **FAT32 split `romfs.bin/`**!
    - **1-Click `Download Stock kaiHEN 20261201.1 (No Docker)`:** downloads official stock `ouncebrew/kaihen` (`20261201.1+`) with zero Docker required (already supports native `romfs.replace` & FAT32 split).
    - **Dedicated Exploit Switcher — `SmileBASIC (PC / WSL2)` vs `Civilization VII (Semi-Untethered / SD)`:**
      - **`SmileBASIC (PC / WSL2)`:** auto-downloads/updates `ns2jb` (`hen.cjs` / `run.cjs`) and runs it via **WSL2 + Node.js** with a **PC LAN IP selector**, live **`V=START(...)` command banner** (+ Copy), interactive **stdin**, and automatic **`kaiHEN Active!`** indicator.
-     - **`Civilization VII (Semi-Untethered / SD)`:** 1-click **`Install kaiHEN to SD`** copies `/kaihen/bootstrap.bin` (`Civ-Autoloader`), `/kaihen/bin/bootstrap.bin` (`CivSwitchFS-kaiHEN` v1.1/v4/v5/v6), `/kaihen/bin/*`, `/kaihen/lib/*`, `system.json`, `/hbmenu.nro`, and creates `/kaihen/civswitchfs-skipcheck` (and standard `/ns2jb-modloader/sw2/`, `/sw1/` folders on blank SDs) while safely preserving existing `kaihen.ini`, `plugins/`, and `contents/`. Zero PC/WSL2 required at boot!
+     - **`Civilization VII (Semi-Untethered / SD)`:** 1-click **`Install kaiHEN to SD`** (works on **both MicroSD drive letters and Switch 2 USB MTP**) copies `/kaihen/bootstrap.bin` (`Civ-Autoloader`), `/kaihen/bin/bootstrap.bin` (`CivSwitchFS-kaiHEN` v1.1/v4/v5/v6), `/kaihen/bin/*`, `/kaihen/lib/*`, `system.json`, `/hbmenu.nro`, and creates `/kaihen/civswitchfs-skipcheck` while safely preserving existing `kaihen.ini`, `plugins/`, and `contents/`. Zero PC/WSL2 required at boot!
 5. **6-Language Interface (English default):**
    - English, Italiano, Español, Français, Deutsch, 日本語 (persisted in browser storage).
 6. **Native Windows Ergonomics:**
@@ -94,18 +100,18 @@
 
 ---
 
-## How to Upgrade from Older Versions (`v0.6.x` / `v0.5.x` / `v0.4.x` / `v0.3.x`)
+## How to Upgrade from Older Versions (`v0.7.0` / `v0.6.x` / `v0.5.x` / `v0.4.x` / `v0.3.x`)
 
 Follow these steps in order for a smooth upgrade (your existing games and saves are preserved):
 
 1. **(Optional safety step) Back up your saves:**
    - Click **`Backup Saves`** in the top bar of **KaiVesper-Prep** (works over MicroSD reader or USB MTP) to keep a copy of `sdmc:/vesper/sd_saves/` and `sdmc:/vesper/saves/` on your PC.
 2. **Update KaiVesper-Prep (Windows) & `kaivesper.nro`:**
-   - Download the latest **[KaiVesper-Prep](../../releases)** release (`v0.7.0-beta`) and extract it (or `git pull` if cloned).
+   - Download the latest **[KaiVesper-Prep](../../releases)** release (`v0.7.1-beta`) and extract it (or `git pull` if cloned).
    - Click 1-click **`Update kaivesper.nro`** in the top bar (works over MicroSD reader or USB MTP), or manually copy `kaivesper.nro` from **[KaiVesper Releases](https://github.com/Sank-kab/KaiVesper/releases)** to `SD:/switch/kaivesper.nro`.
-3. **Rebuild patched `kaiHEN 20261201.1` *(strongly recommended even if coming from `v0.6.x`!)*:**
-   - Open the **`kaiHEN (Patch & Launch)`** tab and click **`Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)`** so you get the new **bidirectional `RemoteMemorySize` & `SystemResourceSize`**, **XOM/ShadowStack cleanup**, and unified SW1 address-space auto-merge.
-   - If you use **Civ VII (Semi-Untethered)**, click **`Install kaiHEN to SD`** to update the files on your microSD.
+3. **Rebuild patched `kaiHEN 20261208-v14` *(recommended for PR #63/#65/#70 + `meta.bin` auto-merge!)*:**
+   - Open the **`kaiHEN (Patch & Launch)`** tab and click **`Patch & Build kaiHEN 20261208-v14 (v14 + LFS + meta.bin + Civ)`** to compile protocol v14 (plugin reload + HEN hot-reload + R-launch fix) together with bidirectional `RemoteMemorySize` / `SystemResourceSize`, XOM/ShadowStack cleanup, and unified SW1 address-space auto-merge.
+   - If you use **Civ VII (Semi-Untethered)**, select your MicroSD drive **or Switch 2 over USB MTP** and click **`Install kaiHEN to SD`** to update the files on your console.
    - **Reboot your Switch 2 completely once** before launching the new `kaiHEN` if an older `kaiHEN` was running since last boot.
 4. **(Recommended) Re-patch existing SD games & re-activate active games:**
    - Select your **MicroSD drive** (or your Switch 2 connected over USB **OunceMTP / `kai-mtp`**) and click **`Patch Existing SD Games`** (never touches `romfs.bin`). This applies the `paciasp` BTI fix, scans `subsdk0..9`, fixes leaf `retab`/`retaa` hooks, and refreshes `meta.bin` / `vesper.info`.
@@ -124,15 +130,15 @@ Follow these steps in order for a smooth upgrade (your existing games and saves 
 
 1. Download or clone this repository and double-click **`Launch KaiVesper Prep.vbs`** (or `launch.bat`).
    - The launcher starts a local server on `127.0.0.1`, selects an available port, and opens the app window (Microsoft Edge app mode, or your default browser).
-2. **Prepare `kaiHEN 20261201.1` (Tab 3 — `kaiHEN (Patch & Launch)`):**
-   - Click **`Patch & Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)`** *(recommended — requires Docker)* to auto-download official `kaiHEN-20261201.1.zip` and build the KaiVesper-enhanced `kaiHEN`. Or click **`Download Stock kaiHEN 20261201.1 (No Docker)`** if you don't have Docker.
+2. **Prepare `kaiHEN 20261208-v14` (Tab 3 — `kaiHEN (Patch & Launch)`):**
+   - Click **`Patch & Build kaiHEN 20261208-v14 (v14 + LFS + meta.bin + Civ)`** *(recommended — requires Docker)* to build protocol v14 (`75b2ab1c` with PR #63/#65/#70) + KaiVesper's `meta.bin` auto-merge patch. Or click **`Download Stock kaiHEN 20261201.1 (No Docker)`** if you don't have Docker.
    - Then choose your exploit below:
      - **SmileBASIC:** select your **PC LAN IP**, open **SmileBASIC** in Direct mode on Switch 2, click **`Launch kaiHEN (SmileBASIC)`**, and type the highlighted `V=START(...)` command.
-     - **Civilization VII (Semi-Untethered):** select your MicroSD drive and click **`Install kaiHEN to SD (Civ VII / Semi-Untethered)`** *(make sure the `Civ-Autoloader` / `CivSwitchFS-kaiHEN` exploit save is installed in Civ VII on your console; click **`Update kaivesper.nro`** in the top bar if KaiVesper is not on your SD yet)*.
-3. **Prepare or Re-Patch Games (Tab 1 or Tab 2):**
-   - **Upgrading existing SD games:** select your MicroSD drive (or Switch 2 via OunceMTP / `kai-mtp`) and click **`Patch Existing SD Games`** once so `FinishStartupLogo`, `MountTemporaryStorage -> RamDisk`, and BTI-safe `ProfanityFilter` bypass are cleanly applied (leaving Cache storage persistent on microSD via SD Direct Saves).
-   - **Extract `.nup`:** *(first time only)* click **`1-Click Install nup`** in the top bar (~30s), then pick a `.nup` file, confirm the profile name and MicroSD drive, and click **`Extract & Place on SD`**.
-   - **ExeFS + RomFS (SW1 / SW2):** choose **Switch 2** or **Switch 1**, click **`Pick Folder...`** on your unencrypted game folder (or pick `exefs/` and `romfs/` individually), and click **`Install ExeFS + RomFS to SD`**.
+     - **Civilization VII (Semi-Untethered):** select your MicroSD drive **or Switch 2 over USB MTP** and click **`Install kaiHEN to SD (Civ VII / Semi-Untethered)`** *(make sure the `Civ-Autoloader` / `CivSwitchFS-kaiHEN` exploit save is installed in Civ VII on your console; click **`Update kaivesper.nro`** in the top bar if KaiVesper is not on your SD yet)*.
+3. **Prepare or Re-Patch Games (Tab 1 or Tab 2 — via MicroSD Reader or Direct USB MTP / `Kai-MTP` USB 3.0):**
+   - **Upgrading existing SD games:** select your MicroSD drive (or Switch 2 via `Kai-MTP` / `OunceMTP`) and click **`Patch Existing SD Games`** once so `FinishStartupLogo`, PAC/BTI-safe `MountTemporaryStorage -> RamDisk`, and `ProfanityFilter` bypass are cleanly applied (leaving Cache storage persistent on microSD via SD Direct Saves).
+   - **Extract `.nup`:** *(first time only)* click **`1-Click Install nup`** in the top bar (~30s), then pick a `.nup` file, confirm the profile name and MicroSD drive (or connected Switch 2 `MTP:` device), and click **`Extract & Place on SD`**.
+   - **ExeFS + RomFS (SW1 / SW2):** choose **Switch 2** or **Switch 1**, click **`Pick Folder...`** on your unencrypted game folder (or pick `exefs/` and `romfs/` individually), select your MicroSD or Switch 2 `MTP:` device, and click **`Install ExeFS + RomFS to SD`**.
 4. Safely eject your MicroSD card, insert it into your Switch 2, open **KaiVesper** in hbmenu, pick your Host in the **Hosts** tab (**`Auto Logo (Best)`** recommended), and load your game from **Games**!
 
 ---
@@ -152,7 +158,8 @@ Follow these steps in order for a smooth upgrade (your existing games and saves 
 
 - Bundles **[`a55uka/nup`](https://github.com/a55uka/nup)** (MIT) for unencrypted `.nup` extraction (with `zstandard` installed on demand in an isolated Python venv).
 - Bundles a WebAssembly ZBIC decoder (`lib/zbic.wasm`) built with **Zstandard (`zstd`, BSD-3-Clause / GPL-2.0)** and **WASI libc (MIT / Apache-2.0)**.
-- Downloads & patches **[`ouncebrew/kaihen`](https://github.com/ouncebrew/kaihen)** (GPL-2.0) using **[`ouncebrew/ounce-devkit`](https://github.com/ouncebrew/ounce-devkit)** and KaiVesper's bundled `20261201.1` LayeredFS compatibility patch (`patches/kaivesper-20261201.1-meta-merge.patch`).
+- Downloads & patches **[`ouncebrew/kaihen`](https://github.com/ouncebrew/kaihen)** (GPL-2.0, commit `75b2ab1c` protocol v14) using **[`ouncebrew/ounce-devkit`](https://github.com/ouncebrew/ounce-devkit)** and KaiVesper's bundled LayeredFS compatibility patch (`patches/kaivesper-20261208-v14-meta-merge.patch`).
+- Supports native USB 3.0 Turbo transfers with **[`Sank-kab/Kai-MTP`](https://github.com/Sank-kab/Kai-MTP)** (WPD `OP_Turbo*` `0x9F01`–`0x9F0A`) with automatic fallback to standard Windows WPD MTP (`OunceMTP`).
 - Launches patched `kaiHEN` (through WSL2) using **[`kurumuz/ns2jb`](https://gitlab.com/kurumuz/ns2jb)** (`hen.cjs` / `run.cjs`).
 
 ## License

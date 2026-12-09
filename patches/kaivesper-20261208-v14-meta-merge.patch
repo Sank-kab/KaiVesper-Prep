@@ -1,8 +1,7 @@
 diff --git a/hen/source/game_arm.cpp b/hen/source/game_arm.cpp
-index e8efa4c..91cd79c 100644
 --- a/hen/source/game_arm.cpp
 +++ b/hen/source/game_arm.cpp
-@@ -21,8 +21,6 @@ constexpr Result PathNotFound = MAKERESULT(2, 1);
+@@ -37,8 +37,6 @@
  /// The content attributes of the game's code file system, in Loader's
  /// OpenCodeFileSystem request and in readSignedPolicy.
  constexpr u32 GameAttributes = 1;
@@ -11,7 +10,7 @@ index e8efa4c..91cd79c 100644
  constexpr u32 NativeNpadRevision = 5;
  constexpr char GamePackagePath[] = "@Sdcard:/kaihen/bin/game/exefs.nsp";
  constexpr char GameMainPath[] = "/kaihen/bin/game/main";
-@@ -427,11 +425,10 @@ Result GameArm::inspectGameRequest(const u8 request[ounce::LoaderRequestSize],
+@@ -516,11 +514,10 @@
      }
      title = arguments.program_id;
      storage = arguments.storage_id;
@@ -26,8 +25,8 @@ index e8efa4c..91cd79c 100644
      } else {
          kind = GameRequest::UnsupportedGame;
      }
-@@ -597,7 +594,7 @@ Result GameArm::receiveGameMount() {
-         status_.mounts = 1;
+@@ -702,7 +699,7 @@
+         second_mount_deadline_ = armGetSystemTick() + armNsToTicks(SecondMountWaitNs);
          return 0;
      }
 -    if (status_.mounts != 1 || !first_closed_ || added.object == first_.object) {
@@ -36,10 +35,9 @@ index e8efa4c..91cd79c 100644
      }
  
 diff --git a/hen/source/layeredfs_controller.cpp b/hen/source/layeredfs_controller.cpp
-index e42f3ae..e8bdbe3 100644
 --- a/hen/source/layeredfs_controller.cpp
 +++ b/hen/source/layeredfs_controller.cpp
-@@ -430,7 +430,7 @@ void LayeredFsController::writeStatusFile() const {
+@@ -495,7 +495,7 @@
          // Where the last game's mods were looked for, so that a misnamed
          // folder shows here.
          if (!last_folder_id_) {
@@ -48,7 +46,7 @@ index e42f3ae..e8bdbe3 100644
          } else {
              char image[80] = "";
              if (last_has_image_ && last_image_parts_) {
-@@ -441,7 +441,7 @@ void LayeredFsController::writeStatusFile() const {
+@@ -506,7 +506,7 @@
                  std::snprintf(image, sizeof(image), ", romfs.bin");
              }
              length = std::snprintf(text, sizeof(text),
@@ -58,10 +56,9 @@ index e42f3ae..e8bdbe3 100644
                  last_folder_id_, static_cast<unsigned>(last_loose_files_),
                  image,
 diff --git a/layeredfs/Makefile b/layeredfs/Makefile
-index 2b44384..b899f23 100644
 --- a/layeredfs/Makefile
 +++ b/layeredfs/Makefile
-@@ -7,7 +7,7 @@ include $(LIBOUNCE_NX)/switch2_cpu.mk
+@@ -7,7 +7,7 @@
  # The built-in resident's code pages. HEN's heap layout (BuiltinCodeSize in
  # ../hen/source/layeredfs_heap_layout.hpp) must reserve the same size.
  BUILTIN_CODE_SIZE := 0x8000
@@ -71,11 +68,10 @@ index 2b44384..b899f23 100644
      -fno-exceptions -fno-rtti -fPIE -mbranch-protection=bti \
      -DLAYEREDFS_RESIDENT_CODE_SIZE=$(BUILTIN_CODE_SIZE)
 diff --git a/layeredfs/codefs_runtime.cpp b/layeredfs/codefs_runtime.cpp
-index ed06c9f..a5dd6cb 100644
 --- a/layeredfs/codefs_runtime.cpp
 +++ b/layeredfs/codefs_runtime.cpp
-@@ -1,12 +1,14 @@
- // SPDX-License-Identifier: GPL-2.0-only
+@@ -16,12 +16,14 @@
+ 
  #include "codefs_bindings.hpp"
  #include "codefs_directory_view.hpp"
 +#include "codefs_virtual_file.hpp"
@@ -89,7 +85,7 @@ index ed06c9f..a5dd6cb 100644
  extern LayeredFs::CodeFsBindingTable* layeredfsCodeFsBindings
      __attribute__((visibility("hidden")));
  // FS functions, from HEN's profile of the FS image (codefs_entry.S).
-@@ -129,6 +131,227 @@ CodeFsDirectoryMethods directoryMethods() {
+@@ -144,6 +146,227 @@
      };
  }
  
@@ -317,7 +313,7 @@ index ed06c9f..a5dd6cb 100644
  } // namespace
  } // namespace LayeredFs
  
-@@ -224,12 +447,18 @@ extern "C" uint32_t layeredfsOpenCodeFsFile(
+@@ -239,12 +462,18 @@
          __atomic_store_n(&slot->open_lock, 0, __ATOMIC_RELEASE);
      }
      if (selected) {

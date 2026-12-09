@@ -8,6 +8,7 @@ import hashlib
 import os
 import shutil
 import struct
+import time
 from pathlib import Path
 
 EMPTY = 0xFFFFFFFF
@@ -156,11 +157,14 @@ def tables(dirs, files, sizes, offsets):
     )
 
 
-def build(update, base, output, expect_files, allow_overlap=False):
+def build(update, base, output, expect_files, allow_overlap=False, label="Packing romfs.bin"):
+    print(f"[KV_PROG] 0|{label}: Scanning files...", flush=True)
     dirs, files = make_plan(update, base, allow_overlap=allow_overlap)
     if expect_files is not None and len(files) != expect_files:
         raise ValueError(f"Expected {expect_files} files, found {len(files)}")
     sizes = {p: src.stat().st_size for p, src in files.items()}
+    total_bytes = sum(sizes.values())
+    total_files = len(files)
     offsets = {}
     end = 0
     for path in files:
@@ -184,10 +188,42 @@ def build(update, base, output, expect_files, allow_overlap=False):
         0x200,
     )
     print(
-        f"Planned: {len(dirs)} dirs, {len(files)} files, "
+        f"Planned: {len(dirs)} dirs, {total_files} files, "
         f"{meta + sum(map(len, parts))} image bytes",
         flush=True,
     )
+    t0 = time.monotonic()
+    last_report = 0.0
+    last_pct = -1
+    done_bytes = 0
+
+    def emit_prog(file_idx, force=False):
+        nonlocal last_report, last_pct
+        now = time.monotonic()
+        if total_bytes > 0:
+            pct = min(99, int((done_bytes * 99) // total_bytes))
+        elif total_files > 0:
+            pct = min(99, int((file_idx * 99) // total_files))
+        else:
+            pct = 99
+        if not force and pct < last_pct + 2 and (now - last_report) < 0.7:
+            return
+        elapsed = max(0.1, now - t0)
+        mbps = (done_bytes / 1048576.0) / elapsed
+        rem = max(0, int(((total_bytes - done_bytes) / 1048576.0) / mbps)) if (mbps > 0.1 and total_bytes > done_bytes) else 0
+        eta = f"{rem // 60}m {rem % 60}s" if rem >= 60 else f"{rem}s"
+        if total_bytes >= 512 * 1024 * 1024:
+            sz = f"{done_bytes / 1073741824.0:.2f} / {total_bytes / 1073741824.0:.2f} GB"
+        else:
+            sz = f"{done_bytes / 1048576.0:.1f} / {total_bytes / 1048576.0:.1f} MB"
+        print(
+            f"[KV_PROG] {pct}|{label}: {sz} ({file_idx}/{total_files} files) · {mbps:.0f} MB/s · ETA {eta}",
+            flush=True,
+        )
+        last_report = now
+        last_pct = pct
+
+    emit_prog(0, force=True)
     with output.open("xb") as dst:
         dst.write(header)
         dst.write(bytes(0x200 - len(header)))
@@ -195,11 +231,20 @@ def build(update, base, output, expect_files, allow_overlap=False):
             target = 0x200 + offsets[path]
             dst.write(bytes(target - dst.tell()))
             with src.open("rb") as inp:
-                shutil.copyfileobj(inp, dst, 4 * 1024 * 1024)
+                while True:
+                    chunk = inp.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+                    done_bytes += len(chunk)
+                    emit_prog(i, force=False)
             if dst.tell() != target + sizes[path]:
                 raise ValueError(f"Input file changed while reading: {src}")
+            if i % 500 == 0:
+                emit_prog(i, force=False)
             if i % 10000 == 0:
-                print(f"Wrote {i}/{len(files)} files", flush=True)
+                print(f"Wrote {i}/{total_files} files", flush=True)
+        print(f"[KV_PROG] 99|{label}: Finalizing RomFS metadata tables...", flush=True)
         dst.write(bytes(meta - dst.tell()))
         for part in parts:
             dst.write(part)
@@ -309,6 +354,8 @@ def main():
                     help="Treat --update as the exact RomFS root (do not descend into a child 'romfs' subdir)")
     ap.add_argument("--allow-overlap", action="store_true",
                     help="Allow --update files to override overlapping --base-only files (base+update merge)")
+    ap.add_argument("--label", default="Packing romfs.bin",
+                    help="Progress bar label for build output")
     a = ap.parse_args()
     update = a.update.expanduser()
     if not a.exact_update and (update / "romfs").is_dir():
@@ -316,7 +363,7 @@ def main():
     base = a.base_only.expanduser()
     image = a.image.expanduser()
     if a.action == "build":
-        build(update, base, image, a.expect_files, allow_overlap=a.allow_overlap)
+        build(update, base, image, a.expect_files, allow_overlap=a.allow_overlap, label=a.label)
     else:
         verify(update, base, image, allow_overlap=a.allow_overlap)
 
