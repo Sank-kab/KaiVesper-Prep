@@ -5,7 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const {spawn, execFile} = require('node:child_process');
-const {pushMtpFile, pushMtpTreeStream} = require('./lib/win-mtp.cjs');
+const {pullMtpTree, pushMtpFile, pushMtpTreeStream} = require('./lib/win-mtp.cjs');
 
 const KAIHEN_RELEASE_TAG = '20261201.1';
 const KAIHEN_SRC_COMMIT = '75b2ab1c1c25028e3181c33dbbfdeb9eec0be8ec';
@@ -25,9 +25,11 @@ const DEFAULT_PATCHED_DIR = path.join(BASE_DATA_DIR, `kaiHEN-${KAIHEN_TAG}-kaive
 const DEFAULT_NS2JB_DIR = path.join(BASE_DATA_DIR, 'ns2jb');
 const DEFAULT_DOCKER_IMAGE = 'ounce-devkit:latest';
 
-function execQuiet(bin, args, timeout = 8000) {
+function execQuiet(bin, args, timeout = 8000, extraEnv = null) {
   return new Promise(resolve => {
-    execFile(bin, args, {windowsHide: true, timeout, maxBuffer: 2 * 1024 * 1024}, (err, stdout, stderr) => {
+    const opts = {windowsHide: true, timeout, maxBuffer: 2 * 1024 * 1024};
+    if (extraEnv) opts.env = {...process.env, ...extraEnv};
+    execFile(bin, args, opts, (err, stdout, stderr) => {
       resolve({ok: !err, stdout: String(stdout || '').trim(), stderr: String(stderr || '').trim(), err});
     });
   });
@@ -144,11 +146,75 @@ async function downloadFile(url, destPath) {
   return fs.statSync(destPath).size;
 }
 
+const PS_EXTRACT_ZIP_SAFE = [
+  'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+  '$zipPath = $env:KV_ZIP_PATH',
+  '$destRoot = [System.IO.Path]::GetFullPath($env:KV_ZIP_DEST)',
+  'if (-not $destRoot.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {',
+  '  $destRoot = $destRoot + [System.IO.Path]::DirectorySeparatorChar',
+  '}',
+  '[System.IO.Directory]::CreateDirectory($destRoot) | Out-Null',
+  '$archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)',
+  'try {',
+  '  foreach ($entry in $archive.Entries) {',
+  '    $rel = $entry.FullName',
+  '    if ([string]::IsNullOrEmpty($rel)) { continue }',
+  '    if ($rel.Contains([char]0)) { throw "Unsafe ZIP entry: null byte" }',
+  '    $full = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($destRoot, $rel))',
+  '    if (-not $full.StartsWith($destRoot, [System.StringComparison]::OrdinalIgnoreCase)) {',
+  '      throw "Zip-Slip blocked: $rel"',
+  '    }',
+  "    if ($rel.EndsWith('/') -or $rel.EndsWith('\\')) {",
+  '      [System.IO.Directory]::CreateDirectory($full) | Out-Null',
+  '    } else {',
+  '      $parent = [System.IO.Path]::GetDirectoryName($full)',
+  '      if ($parent) { [System.IO.Directory]::CreateDirectory($parent) | Out-Null }',
+  '      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $full, $true)',
+  '    }',
+  '  }',
+  '} finally {',
+  '  $archive.Dispose()',
+  '}'
+].join('\n');
+
 async function extractZip(zipPath, destDir) {
-  fs.mkdirSync(destDir, {recursive: true});
-  const psScript = `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`;
-  const r = await execQuiet('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], 120000);
+  const absZip = path.resolve(zipPath);
+  const absDest = path.resolve(destDir);
+  fs.mkdirSync(absDest, {recursive: true});
+  const r = await execQuiet(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', PS_EXTRACT_ZIP_SAFE],
+    120000,
+    {KV_ZIP_PATH: absZip, KV_ZIP_DEST: absDest}
+  );
   if (!r.ok) throw new Error(`ZIP extraction failed: ${r.stderr || r.stdout || r.err?.message}`);
+}
+
+function isPathInsideDir(targetPath, parentDir) {
+  const rel = path.relative(path.resolve(parentDir), path.resolve(targetPath));
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function safePrepareCleanOutDir(outDir) {
+  const resolved = path.resolve(outDir);
+  if (path.parse(resolved).root === resolved || resolved.toLowerCase() === path.resolve(os.homedir()).toLowerCase()) {
+    throw new Error(`Refusing to overwrite system or home directory: ${resolved}`);
+  }
+  if (fs.existsSync(resolved)) {
+    const st = fs.lstatSync(resolved);
+    if (!st.isDirectory()) {
+      throw new Error(`Refusing to overwrite non-directory path: ${resolved}`);
+    }
+    const inBaseData = isPathInsideDir(resolved, BASE_DATA_DIR);
+    const hasMarker = fs.existsSync(path.join(resolved, '.kaivesper-patched.json')) ||
+                      fs.existsSync(path.join(resolved, '.kaivesper-stock.json'));
+    const isEmpty = fs.readdirSync(resolved).length === 0;
+    if (!inBaseData && !hasMarker && !isEmpty) {
+      throw new Error(`Refusing to wipe non-empty directory that is not a KaiVesper kaiHEN folder: ${resolved}`);
+    }
+    fs.rmSync(resolved, {recursive: true, force: true});
+  }
+  fs.mkdirSync(resolved, {recursive: true});
 }
 
 function findDirContaining(rootDir, relPaths, maxDepth = 4) {
@@ -297,7 +363,7 @@ async function ensureNs2jb(customDir, onLog = msg => console.log(msg), opts = {}
 
 async function patchAndBuildKaihen(opts = {}) {
   const log = msg => console.log(msg);
-  const dockerImage = opts.dockerImage || DEFAULT_DOCKER_IMAGE;
+  const dockerImage = DEFAULT_DOCKER_IMAGE;
 
   log('========================================================');
   log(`  KaiVesper Prep — 1-Click Patched kaiHEN Builder (${KAIHEN_TAG})`);
@@ -410,8 +476,12 @@ async function patchAndBuildKaihen(opts = {}) {
       'cp ro/build/main /work/built/ro_main',
       'cp hen/build/main /work/built/hen_main',
       'cp attach/build/subsdk /work/built/attach_subsdk',
-      'chmod 644 /work/built/bootstrap.bin /work/built/ro_main /work/built/hen_main /work/built/attach_subsdk',
-      'echo "  -> Compilation succeeded! Resident size: $(stat -c%s layeredfs/build/builtin-resident.bin) / 32768 B"',
+      'cp layeredfs/build/builtin-resident.bin /work/built/builtin-resident.bin',
+      'chmod 644 /work/built/bootstrap.bin /work/built/ro_main /work/built/hen_main /work/built/attach_subsdk /work/built/builtin-resident.bin',
+      'RES_SZ=$(stat -c%s layeredfs/build/builtin-resident.bin)',
+      'HEADROOM=$((32768 - RES_SZ))',
+      'echo "  -> Compilation succeeded! Resident size: ${RES_SZ} / 32768 B (headroom: ${HEADROOM} B)"',
+      'if [ "$HEADROOM" -lt 512 ]; then echo "  -> [WARN] LayeredFS resident headroom is below 512 B (${HEADROOM} B)!"; fi',
     ].join('\n');
     fs.writeFileSync(path.join(workDir, 'build.sh'), buildScript + '\n', 'utf8');
 
@@ -429,16 +499,25 @@ async function patchAndBuildKaihen(opts = {}) {
     const builtRo = path.join(workBuilt, 'ro_main');
     const builtHen = path.join(workBuilt, 'hen_main');
     const builtAttach = path.join(workBuilt, 'attach_subsdk');
+    const builtResident = path.join(workBuilt, 'builtin-resident.bin');
     for (const f of [builtBoot, builtRo, builtHen, builtAttach]) {
       if (!fs.existsSync(f) || fs.statSync(f).size < 256) {
         throw new Error(`Expected built binary missing or empty: ${f}`);
       }
     }
+    let residentSize = null;
+    let residentHeadroom = null;
+    if (fs.existsSync(builtResident)) {
+      residentSize = fs.statSync(builtResident).size;
+      residentHeadroom = 32768 - residentSize;
+      if (residentHeadroom < 512) {
+        log(`  [WARN] LayeredFS resident headroom is tight: ${residentSize} / 32768 B (${residentHeadroom} B remaining < 512 B threshold).`);
+      }
+    }
 
     log(`[6/6] Assembling patched kaiHEN ${KAIHEN_TAG} release folder & checking ns2jb...`);
     if (path.resolve(outDir) !== path.resolve(stockRoot)) {
-      fs.rmSync(outDir, {recursive: true, force: true});
-      fs.mkdirSync(outDir, {recursive: true});
+      safePrepareCleanOutDir(outDir);
       fs.cpSync(stockRoot, outDir, {recursive: true, force: true});
     }
 
@@ -487,6 +566,8 @@ async function patchAndBuildKaihen(opts = {}) {
       metaMerge: true,
       looseIps: true,
       civAutoloaderReady: fs.existsSync(sdBoot),
+      residentSize,
+      residentHeadroom,
       patchedAt: new Date().toISOString(),
       patches: PATCH_FILES,
       sha256: {
@@ -559,8 +640,7 @@ async function downloadLatestStockKaihen(opts = {}) {
     if (!root) root = findDirContaining(extDir, ['bootstrap.bin', 'ro/main']);
     if (!root) throw new Error(`kaiHEN-${tag}.zip archive layout not recognized (missing bootstrap.bin / ro/main)`);
 
-    fs.rmSync(outDir, {recursive: true, force: true});
-    fs.mkdirSync(outDir, {recursive: true});
+    safePrepareCleanOutDir(outDir);
     fs.cpSync(root, outDir, {recursive: true, force: true});
 
     // Include bootstrap.bin at BOTH Civ VII paths (/kaihen/bootstrap.bin & /kaihen/bin/bootstrap.bin)
@@ -610,6 +690,7 @@ async function installKaihenToSd({kaihenDir, sdDrive = null, mtpPath = null, cre
   const isMtp = Boolean(mtpStorage);
   const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
   if (!isMtp && !letter) throw new Error('Select a MicroSD drive letter or Switch 2 (MTP) first.');
+  if (!isMtp && letter === 'C') throw new Error('Refusing to install kaiHEN onto system drive C:. Select your MicroSD drive letter.');
 
   // Ensure bootstrap.bin exists at BOTH Civ VII paths before copying:
   //  - sdcard/kaihen/bootstrap.bin     (Civ-Autoloader)
@@ -626,23 +707,53 @@ async function installKaihenToSd({kaihenDir, sdDrive = null, mtpPath = null, cre
     }
   }
 
+  const defaultIniText = '[layeredfs]\nenabled = 1\n\n[hbloader]\noverride_key = R\n\n[modules]\nattach = 0\n';
+
   if (isMtp) {
     log('========================================================');
     log('  KaiVesper Prep — Install kaiHEN to Switch 2 via MTP');
     log('  Compatible with Civ VII Semi-Untethered (Civ-Autoloader) & SmileBASIC');
     log('========================================================');
-    log(`Uploading sdcard/ from ${srcRoot} -> Switch 2 (MTP)...`);
-    await pushMtpTreeStream(mtpStorage, '', sdSrc, 'MTP install kaiHEN');
-    if (createCivSkipCheck) {
-      const tmpSkipDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-skip-'));
+    const tmpMtpWork = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-kh-mtp-'));
+    try {
+      let hasExistingIni = false;
       try {
-        const tmpSkip = path.join(tmpSkipDir, 'civswitchfs-skipcheck');
+        const cfgCheckDir = path.join(tmpMtpWork, 'cfg-check');
+        fs.mkdirSync(cfgCheckDir, {recursive: true});
+        const pullRes = pullMtpTree(mtpStorage, 'kaihen/config', cfgCheckDir);
+        if (pullRes !== 'MISSING' && fs.existsSync(path.join(cfgCheckDir, 'kaihen.ini'))) {
+          hasExistingIni = true;
+        }
+      } catch {}
+
+      let uploadSrc = sdSrc;
+      const bundledIni = path.join(sdSrc, 'kaihen', 'config', 'kaihen.ini');
+      if (hasExistingIni && fs.existsSync(bundledIni)) {
+        uploadSrc = path.join(tmpMtpWork, 'sdcard-stage');
+        fs.cpSync(sdSrc, uploadSrc, {recursive: true});
+        try { fs.rmSync(path.join(uploadSrc, 'kaihen', 'config', 'kaihen.ini'), {force: true}); } catch {}
+      }
+
+      log(`Uploading sdcard/ from ${srcRoot} -> Switch 2 (MTP)...`);
+      await pushMtpTreeStream(mtpStorage, '', uploadSrc, 'MTP install kaiHEN');
+
+      if (hasExistingIni) {
+        log('  Preserved existing kaihen/config/kaihen.ini on Switch 2');
+      } else if (!fs.existsSync(bundledIni)) {
+        const tmpIni = path.join(tmpMtpWork, 'kaihen.ini');
+        fs.writeFileSync(tmpIni, defaultIniText, 'utf8');
+        pushMtpFile(mtpStorage, 'kaihen/config', tmpIni);
+        log('  Created kaihen/config/kaihen.ini ([layeredfs] enabled=1)');
+      }
+
+      if (createCivSkipCheck) {
+        const tmpSkip = path.join(tmpMtpWork, 'civswitchfs-skipcheck');
         fs.writeFileSync(tmpSkip, '');
         pushMtpFile(mtpStorage, 'kaihen', tmpSkip);
         log('  Uploaded kaihen/civswitchfs-skipcheck (allows patched/custom kaiHEN with CivSwitchFS)');
-      } finally {
-        try { fs.rmSync(tmpSkipDir, {recursive: true, force: true}); } catch {}
       }
+    } finally {
+      try { fs.rmSync(tmpMtpWork, {recursive: true, force: true}); } catch {}
     }
     log('');
     log('DONE! Patched kaiHEN installed to Switch 2 via MTP (existing kaihen.ini, plugins, contents preserved).');
@@ -658,6 +769,8 @@ async function installKaihenToSd({kaihenDir, sdDrive = null, mtpPath = null, cre
   log('  Compatible with Civ VII Semi-Untethered (Civ-Autoloader) & SmileBASIC');
   log('========================================================');
 
+  const iniPath = path.join(sdDest, 'kaihen', 'config', 'kaihen.ini');
+  const iniPathNorm = path.resolve(iniPath).toLowerCase();
   let copiedFiles = 0;
   let copiedBytes = 0;
   function copyTree(src, dst) {
@@ -668,6 +781,9 @@ async function installKaihenToSd({kaihenDir, sdDrive = null, mtpPath = null, cre
       if (ent.isDirectory()) {
         copyTree(s, d);
       } else if (ent.isFile()) {
+        if (path.resolve(d).toLowerCase() === iniPathNorm && fs.existsSync(d)) {
+          continue;
+        }
         fs.copyFileSync(s, d);
         copiedFiles++;
         copiedBytes += fs.statSync(s).size;
@@ -683,9 +799,8 @@ async function installKaihenToSd({kaihenDir, sdDrive = null, mtpPath = null, cre
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive: true});
   }
 
-  const iniPath = path.join(sdDest, 'kaihen', 'config', 'kaihen.ini');
   if (!fs.existsSync(iniPath)) {
-    fs.writeFileSync(iniPath, '[layeredfs]\nenabled = 1\n\n[hbloader]\noverride_key = R\n\n[modules]\nattach = 0\n', 'utf8');
+    fs.writeFileSync(iniPath, defaultIniText, 'utf8');
     log('  Created kaihen/config/kaihen.ini ([layeredfs] enabled=1)');
   } else {
     log('  Preserved existing kaihen/config/kaihen.ini');

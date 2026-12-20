@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from . import format as F
 from .access import app_meta, build_id, extract_tree, find_package, iter_children, \
-    localized_titles, resolve_path
+    localized_titles, resolve_path, safe_node_name
 from . import edit as edit_cmd
 from .pack import pack
 from .read import NupReader
@@ -65,13 +65,19 @@ def _cmd_pack(args: argparse.Namespace) -> int:
 
 
 def _print_tree(r: NupReader, dir_index: int, prefix: str, max_depth: int, depth: int = 0,
-                show_files: bool = True) -> None:
+                show_files: bool = True, visited: set[int] | None = None) -> None:
+    if visited is None:
+        visited = set()
+    if dir_index in visited:
+        print(f"{prefix}[cyclic dir {dir_index}]")
+        return
+    visited.add(dir_index)
     for child in iter_children(r, dir_index):
         label = child.name.decode("utf-8", "surrogateescape")
         if child.is_dir:
             print(f"{prefix}{label}/")
             if depth + 1 < max_depth:
-                _print_tree(r, child.index, prefix + "  ", max_depth, depth + 1, show_files)
+                _print_tree(r, child.index, prefix + "  ", max_depth, depth + 1, show_files, visited)
             elif any(c.is_dir for c in iter_children(r, child.index)):
                 print(f"{prefix}  ...")
         elif show_files:
@@ -149,21 +155,41 @@ def _cmd_extract(args: argparse.Namespace) -> int:
             # Rescue mode: dump the file table directly, ignoring the directory
             # tree. Recovers content from containers whose children array is
             # broken (files present but not linked into any directory).
-            os.makedirs(args.dest, exist_ok=True)
+            dest_abs = os.path.abspath(args.dest)
+            os.makedirs(dest_abs, exist_ok=True)
             n = 0
             for fi in range(r.file_count):
                 name, size, sha, eoff, esz, codec = r.file_info(fi)
-                target = os.path.join(args.dest, f"{fi:05d}_{name.decode('utf-8', 'surrogateescape')}")
+                safe_name = safe_node_name(name)
+                target = os.path.abspath(os.path.join(dest_abs, f"{fi:05d}_{safe_name}"))
+                if os.path.commonpath([dest_abs, target]) != dest_abs or target == dest_abs:
+                    raise F.NupError(f"NUP entry escapes destination directory: {safe_name!r}")
                 data = r.read_file(fi)
                 with open(target, "wb") as fh:
                     fh.write(data)
                 n += 1
             print(f"extract: {n} files -> {args.dest}")
             return 0
-        pkg = find_package(r, kind=_kind_arg(args.package)) if args.package else r.packages[0]
-        if pkg is None:
-            print(f"extract: no package matches {args.package!r}", file=sys.stderr)
-            return 1
+        if args.package_index is not None:
+            if args.package_index < 0 or args.package_index >= len(r.packages):
+                print(
+                    f"extract: package index {args.package_index} out of range "
+                    f"(0..{len(r.packages) - 1})" if r.packages
+                    else f"extract: package index {args.package_index} out of range (no packages)",
+                    file=sys.stderr,
+                )
+                return 1
+            pkg = r.packages[args.package_index]
+        elif args.package:
+            pkg = find_package(r, kind=_kind_arg(args.package))
+            if pkg is None:
+                print(f"extract: no package matches {args.package!r}", file=sys.stderr)
+                return 1
+        else:
+            if not r.packages:
+                print("extract: container has no packages", file=sys.stderr)
+                return 1
+            pkg = r.packages[0]
         src_dir = pkg.root_dir
         if args.subtree:
             ref = resolve_path(r, pkg, args.subtree)
@@ -177,9 +203,13 @@ def _cmd_extract(args: argparse.Namespace) -> int:
         if os.environ.get("KV_PREP_PROGRESS") == "1" and (args.subtree or "").lower() == "romfs":
             total_files = 0
             total_bytes = 0
+            walk_visited: set[int] = set()
             walk_stack = [src_dir]
             while walk_stack:
                 di = walk_stack.pop()
+                if di in walk_visited:
+                    raise F.NupError(f"cyclic directory reference in NUP TOC: dir {di}")
+                walk_visited.add(di)
                 for child in iter_children(r, di):
                     if child.is_dir:
                         walk_stack.append(child.index)
@@ -258,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--publisher", help="store a publisher string in meta (TLV 0x0006)")
     p.add_argument("--name", help="game title, default language (TLV 0x0005)")
     p.add_argument("--lang-name", action="append", metavar="LANG=NAME",
-                   help="localized title, repeatable, BCP-47 tag (e.g. --lang-name ja=ゼルダ)")
+                   help="localized title, repeatable, BCP-47 tag (e.g. --lang-name ja=サンプル)")
     p.add_argument("--icon", metavar="PATH", help="icon image, default language (TLV 0x0003)")
     p.add_argument("--lang-icon", action="append", metavar="LANG=PATH",
                    help="localized icon, repeatable (e.g. --lang-icon ja=icon_ja.dat)")
@@ -284,7 +314,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("extract", help="extract a package (or subtree) to a directory")
     p.add_argument("file")
     p.add_argument("dest")
-    p.add_argument("--package", help="kind name (base/update/addon) or index")
+    p.add_argument("--package", help="kind name (base/update/addon) or kind id")
+    p.add_argument("--package-index", type=int, help="zero-based package table index (0..N-1)")
     p.add_argument("--subtree", help="relative path from package root, e.g. romfs")
     p.add_argument("--flat", action="store_true",
                    help="rescue mode: dump the file table directly, ignoring the "

@@ -1,8 +1,12 @@
 'use strict';
 const $ = id => document.getElementById(id);
+const KV_TOKEN = (document.querySelector('meta[name="kv-token"]') || {}).content || '';
 
-const savedLang = localStorage.getItem('kvp_lang');
+let savedLang = null;
+try { savedLang = localStorage.getItem('kvp_lang'); } catch {}
 let lang = (savedLang && window.KVP_I18N[savedLang]) ? savedLang : 'en';
+let currentMode = 'nup';
+let shuttingDown = false;
 let logs = [];
 let khLogs = [];
 let lastOutput = null;
@@ -14,11 +18,19 @@ let sw1PatchesDir = null;
 let sw1BaseRomfsPath = null;
 let sw1DlcDir = null;
 
+const DRIVE_SELECT_IDS = ['global-sd-drive', 'sd-drive', 'sw1-sd-drive', 'kh-sd-drive'];
+
 function t(key, vars = {}) {
   const dict = window.KVP_I18N[lang] || window.KVP_I18N.en;
   let str = dict[key] !== undefined ? dict[key] : (window.KVP_I18N.en[key] || key);
   for (const [k, v] of Object.entries(vars)) str = str.replaceAll(`{${k}}`, String(v));
   return str;
+}
+
+function updateWorkspaceTitle() {
+  const map = {nup: 'sec1Title', sw1: 'sec2Title', kaihen: 'tabKaihen'};
+  const el = $('workspace-title');
+  if (el) el.textContent = t(map[currentMode] || 'sec1Title');
 }
 
 function applyLanguage() {
@@ -27,6 +39,7 @@ function applyLanguage() {
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll('[data-i18n-html]').forEach(el => { el.innerHTML = t(el.dataset.i18nHtml); });
   document.querySelectorAll('[data-i18n-placeholder]').forEach(el => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  updateWorkspaceTitle();
   if (lastEnv) renderEnv(lastEnv);
   renderJobState(lastJobState);
   renderKaihenState(lastKaihenState);
@@ -37,16 +50,20 @@ function applyLanguage() {
 
 $('lang-select').addEventListener('change', e => {
   lang = e.target.value;
-  localStorage.setItem('kvp_lang', lang);
+  try { localStorage.setItem('kvp_lang', lang); } catch {}
   applyLanguage();
 });
 
 function switchMode(mode) {
+  currentMode = mode;
   for (const m of ['nup', 'sw1', 'kaihen']) {
     const active = m === mode;
-    $(`tab-btn-${m}`).classList.toggle('active', active);
+    const btn = $(`tab-btn-${m}`);
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
     $(`panel-${m}`).classList.toggle('hidden', !active);
   }
+  updateWorkspaceTitle();
 }
 $('tab-btn-nup').addEventListener('click', () => switchMode('nup'));
 $('tab-btn-sw1').addEventListener('click', () => switchMode('sw1'));
@@ -62,22 +79,93 @@ function toast(msg, isErr = false) {
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, {headers: {'Content-Type': 'application/json'}, ...opts});
+  const headers = {'Content-Type': 'application/json', 'X-KV-Token': KV_TOKEN, ...(opts.headers || {})};
+  const res = await fetch(url, {...opts, headers});
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
 
-function renderLogs() {
-  const el = $('log-view');
-  el.textContent = logs.length ? logs.map(l => `[${l.ts}] ${l.line}`).join('\n') : t('logEmpty');
+function classifyLogLine(line, stream) {
+  if (stream === 'stderr' || /\b(ERROR|FAIL|FAILED|Traceback)\b/i.test(line)) return 'err';
+  if (/\[(OK|BAKED|DONE)\]|\bDONE!|\bREADY!|exit code 0\)/i.test(line)) return 'ok';
+  if (/\[(PATCHED|COMPAT|TURBO|MTP|INFO)\]/i.test(line)) return 'info';
+  if (/\b(WARN|WARNING)\b/i.test(line)) return 'warn';
+  return '';
+}
+
+function renderLogContainer(el, items, emptyKey) {
+  if (!el) return;
+  const frag = document.createDocumentFragment();
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = t(emptyKey);
+    frag.appendChild(empty);
+  } else {
+    for (const item of items) {
+      const row = document.createElement('div');
+      const cls = classifyLogLine(item.line || '', item.stream);
+      row.className = cls ? `log-line ${cls}` : 'log-line';
+      const ts = document.createElement('span');
+      ts.className = 'log-ts';
+      ts.textContent = `[${item.ts}]`;
+      row.appendChild(ts);
+      row.appendChild(document.createTextNode(item.line || ''));
+      frag.appendChild(row);
+    }
+  }
+  el.replaceChildren(frag);
   el.scrollTop = el.scrollHeight;
 }
 
+let logRafId = 0;
+function renderLogs() {
+  if (logRafId) return;
+  logRafId = requestAnimationFrame(() => {
+    logRafId = 0;
+    renderLogContainer($('log-view'), logs, 'logEmpty');
+  });
+}
+
+let khLogRafId = 0;
 function renderKhLogs() {
-  const el = $('kh-log-view');
-  el.textContent = khLogs.length ? khLogs.map(l => `[${l.ts}] ${l.line}`).join('\n') : t('khLogEmpty');
-  el.scrollTop = el.scrollHeight;
+  if (khLogRafId) return;
+  khLogRafId = requestAnimationFrame(() => {
+    khLogRafId = 0;
+    renderLogContainer($('kh-log-view'), khLogs, 'khLogEmpty');
+  });
+}
+
+function updateTargetTypeBadge(val) {
+  const badge = $('target-type-badge');
+  if (!badge) return;
+  if (!val) {
+    badge.classList.add('hidden');
+    return;
+  }
+  badge.classList.remove('hidden', 'ok', 'warn', 'violet');
+  if (val.startsWith('mtp::')) {
+    badge.textContent = 'MTP';
+    badge.classList.add('ok');
+  } else {
+    badge.textContent = `${val}: SD`;
+  }
+}
+
+function syncDriveSelects(value, sourceId) {
+  for (const id of DRIVE_SELECT_IDS) {
+    if (id === sourceId) continue;
+    const sel = $(id);
+    if (!sel) continue;
+    if ([...sel.options].some(o => o.value === value)) sel.value = value;
+  }
+  updateTargetTypeBadge(value);
+}
+
+for (const id of DRIVE_SELECT_IDS) {
+  const sel = $(id);
+  if (sel) sel.addEventListener('change', () => syncDriveSelects(sel.value, id));
 }
 
 function renderKaihenDirBadge(info) {
@@ -198,8 +286,9 @@ function renderKaihenState(st) {
 }
 
 function populateDriveSelect(sel, drives, mtpDevices = []) {
+  if (!sel) return;
   const prev = sel.value;
-  sel.innerHTML = '';
+  sel.replaceChildren();
   const hasPhysicalModloader = drives.some(d => d.hasModloader);
   for (const d of drives) {
     const opt = document.createElement('option');
@@ -218,9 +307,17 @@ function populateDriveSelect(sel, drives, mtpDevices = []) {
   }
 }
 
+function populateAllDrives(drives, mtpDevices) {
+  for (const id of DRIVE_SELECT_IDS) {
+    populateDriveSelect($(id), drives, mtpDevices);
+  }
+  const activeVal = ($('global-sd-drive') && $('global-sd-drive').value) || '';
+  updateTargetTypeBadge(activeVal);
+}
+
 function populateIpSelect(sel, ips) {
   const prev = sel.value;
-  sel.innerHTML = '';
+  sel.replaceChildren();
   if (!ips || !ips.length) {
     const opt = document.createElement('option');
     opt.value = '';
@@ -259,9 +356,7 @@ function renderEnv(env) {
 
   const mtpDevices = env.mtpDevices || [];
   const drives = (env.drives && env.drives.length) ? env.drives : (mtpDevices.length ? [] : [{letter: 'D', hasModloader: false}]);
-  populateDriveSelect($('sd-drive'), drives, mtpDevices);
-  populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
-  populateDriveSelect($('kh-sd-drive'), drives, mtpDevices);
+  populateAllDrives(drives, mtpDevices);
   populateIpSelect($('kh-ip'), env.lanIps || []);
 
   if (!$('kh-launch-dir').value.trim()) {
@@ -304,6 +399,34 @@ $('sw1-dest-mode').addEventListener('change', () => {
   $('sw1-custom-out-field').classList.toggle('hidden', isSd);
 });
 
+function renderSw1DetectBadges(info) {
+  const box = $('sw1-detect-badges');
+  if (!box) return;
+  box.replaceChildren();
+  if (!info) {
+    box.classList.add('hidden');
+    return;
+  }
+  const tags = [];
+  if (info.detectedGen) tags.push({text: info.detectedGen.toUpperCase(), cls: info.detectedGen === 'sw1' ? 'violet' : ''});
+  if (info.layout === 'switch2-edition') tags.push({text: 'Switch 2 Edition (S2E)', cls: 'ok'});
+  else if (info.layout === 'base-updates') tags.push({text: 'Base + Update Merged', cls: 'ok'});
+  if (info.exefsPath) tags.push({text: 'exefs/ OK', cls: 'ok'});
+  if (info.romfsPath) tags.push({text: 'romfs OK', cls: 'ok'});
+  if (info.dlcDir) tags.push({text: '+DLC (AOC)', cls: 'warn'});
+  if (!tags.length) {
+    box.classList.add('hidden');
+    return;
+  }
+  for (const tag of tags) {
+    const sp = document.createElement('span');
+    sp.className = tag.cls ? `micro-badge ${tag.cls}` : 'micro-badge';
+    sp.textContent = tag.text;
+    box.appendChild(sp);
+  }
+  box.classList.remove('hidden');
+}
+
 /* Mode 1 browse handlers */
 $('btn-browse-nup').addEventListener('click', async () => {
   try {
@@ -339,6 +462,7 @@ $('btn-browse-sw1-parent').addEventListener('click', async () => {
     sw1PatchesDir = info.patchesDir || null;
     sw1BaseRomfsPath = info.baseRomfsPath || null;
     sw1DlcDir = info.dlcDir || null;
+    renderSw1DetectBadges(info);
     const extra = [
       info.detectedGen ? info.detectedGen.toUpperCase() : null,
       info.layout === 'switch2-edition' ? 'S2E' : (info.layout === 'base-updates' ? 'Base+Upd' : null),
@@ -627,12 +751,11 @@ const refreshDrives = async () => {
     const res = await api('/api/drives');
     const mtpDevices = res.mtpDevices || [];
     const drives = (res.drives && res.drives.length) ? res.drives : (mtpDevices.length ? [] : [{letter: 'D', hasModloader: false}]);
-    populateDriveSelect($('sd-drive'), drives, mtpDevices);
-    populateDriveSelect($('sw1-sd-drive'), drives, mtpDevices);
-    populateDriveSelect($('kh-sd-drive'), drives, mtpDevices);
+    populateAllDrives(drives, mtpDevices);
     toast(t('toastDrivesRefreshed', {sd: (res.drives || []).length, mtp: mtpDevices.length}));
   } catch (e) { toast(e.message, true); }
 };
+$('btn-global-refresh').addEventListener('click', refreshDrives);
 $('btn-refresh-drives').addEventListener('click', refreshDrives);
 $('btn-sw1-refresh-drives').addEventListener('click', refreshDrives);
 $('btn-kh-refresh-drives').addEventListener('click', refreshDrives);
@@ -643,7 +766,9 @@ function setKhExploit(exploit) {
   try { localStorage.setItem('kvp_kh_exploit', currentKhExploit); } catch {}
   const isCiv = currentKhExploit === 'civ';
   $('btn-exploit-smilebasic').classList.toggle('active', !isCiv);
+  $('btn-exploit-smilebasic').setAttribute('aria-selected', !isCiv ? 'true' : 'false');
   $('btn-exploit-civ').classList.toggle('active', isCiv);
+  $('btn-exploit-civ').setAttribute('aria-selected', isCiv ? 'true' : 'false');
   $('kh-pane-smilebasic').classList.toggle('hidden', isCiv);
   $('kh-pane-civ').classList.toggle('hidden', !isCiv);
   $('pill-kh-run').classList.toggle('hidden', isCiv && lastKaihenState.status !== 'running' && !lastKaihenState.ready);
@@ -652,6 +777,7 @@ $('btn-exploit-smilebasic').addEventListener('click', () => setKhExploit('smileb
 $('btn-exploit-civ').addEventListener('click', () => setKhExploit('civ'));
 
 function getActiveSdDriveValue() {
+  if ($('global-sd-drive') && $('global-sd-drive').value) return $('global-sd-drive').value;
   if (!$('panel-kaihen').classList.contains('hidden')) return $('kh-sd-drive').value || '';
   if (!$('panel-sw1').classList.contains('hidden')) return $('sw1-sd-drive').value || '';
   return $('sd-drive').value || '';
@@ -694,18 +820,65 @@ $('btn-open-out').addEventListener('click', openOut);
 $('btn-sw1-open-out').addEventListener('click', openOut);
 $('btn-kh-open-out').addEventListener('click', openOut);
 $('btn-clear-log').addEventListener('click', () => { logs = []; renderLogs(); });
+$('btn-copy-log').addEventListener('click', async () => {
+  const text = logs.map(l => `[${l.ts}] ${l.line}`).join('\n');
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t('toastLogCopied'));
+  } catch { toast(t('toastLogCopied')); }
+});
 $('btn-quit').addEventListener('click', async () => {
+  shuttingDown = true;
   await api('/api/shutdown', {method: 'POST'}).catch(() => {});
   toast(t('toastStopped'));
   setTimeout(() => window.close(), 500);
 });
 
+function safeJsonParse(raw) {
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
 const ev = new EventSource('/api/events');
-ev.addEventListener('state', e => renderJobState(JSON.parse(e.data)));
-ev.addEventListener('progress', e => renderProgress(JSON.parse(e.data)));
-ev.addEventListener('log', e => { logs.push(JSON.parse(e.data)); if (logs.length > 500) logs.shift(); renderLogs(); });
-ev.addEventListener('kaihen-state', e => renderKaihenState(JSON.parse(e.data)));
-ev.addEventListener('kaihen-log', e => { khLogs.push(JSON.parse(e.data)); if (khLogs.length > 500) khLogs.shift(); renderKhLogs(); });
+let sseDisconnected = false;
+ev.addEventListener('open', () => {
+  if (sseDisconnected) {
+    sseDisconnected = false;
+    refreshEnv().catch(() => {});
+  }
+});
+ev.onerror = () => {
+  if (!shuttingDown && !sseDisconnected) {
+    sseDisconnected = true;
+    toast('Connection to local server lost — reconnecting...', true);
+  }
+};
+ev.addEventListener('state', e => {
+  const data = safeJsonParse(e.data);
+  if (data) renderJobState(data);
+});
+ev.addEventListener('progress', e => {
+  const data = safeJsonParse(e.data);
+  if (data !== null) renderProgress(data);
+});
+ev.addEventListener('log', e => {
+  const data = safeJsonParse(e.data);
+  if (!data) return;
+  logs.push(data);
+  if (logs.length > 500) logs.shift();
+  renderLogs();
+});
+ev.addEventListener('kaihen-state', e => {
+  const data = safeJsonParse(e.data);
+  if (data) renderKaihenState(data);
+});
+ev.addEventListener('kaihen-log', e => {
+  const data = safeJsonParse(e.data);
+  if (!data) return;
+  khLogs.push(data);
+  if (khLogs.length > 500) khLogs.shift();
+  renderKhLogs();
+});
 
 applyLanguage();
 setKhExploit((() => { try { return localStorage.getItem('kvp_kh_exploit') || 'smilebasic'; } catch { return 'smilebasic'; } })());

@@ -2,13 +2,17 @@
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const {spawn, execFile} = require('node:child_process');
 const {pickFile, pickFolder, openInExplorer} = require('./lib/win-dialogs.cjs');
 const {listMtpDevices} = require('./lib/win-mtp.cjs');
 const {resolveWindowsNup, nupEnv, inspectSw1Folder, VENV_DIR, DEFAULT_OUT_BASE} = require('./prepare-win.cjs');
 const {
+  KAIHEN_TAG,
   DEFAULT_PATCHED_DIR,
+  DEFAULT_NS2JB_DIR,
   detectDocker,
   detectWslNode,
   toWslPath,
@@ -20,6 +24,7 @@ const {
 } = require('./kaihen-win.cjs');
 
 const PORT = Number(process.env.KV_PREP_PORT || 47822);
+const SESSION_TOKEN = crypto.randomBytes(24).toString('hex');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -27,6 +32,54 @@ const MIME = {
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8'
 };
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff'
+};
+const HOST_RE = /^(127\.0\.0\.1|localhost):\d+$/;
+const ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
+const IPV4_RE = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const FOLDER_DIALOG_DESCRIPTIONS = new Map([
+  ['Select folder', 'Select folder'],
+  ['Select output folder', 'Select output folder'],
+  ['Select game folder containing exefs/ and romfs/', 'Select game folder containing exefs/ and romfs/'],
+  ['Select unencrypted exefs/ folder', 'Select unencrypted exefs/ folder'],
+  ['Select unencrypted romfs/ folder', 'Select unencrypted romfs/ folder'],
+  ['Select stock kaiHEN folder (optional)', 'Select stock kaiHEN folder (optional)'],
+  ['Select output folder for patched kaiHEN', 'Select output folder for patched kaiHEN'],
+  ['Select patched kaiHEN folder to launch', 'Select patched kaiHEN folder to launch'],
+  ['Select local folder to patch (exefs/, game profile, sw2/, or ns2jb-modloader/)', 'Select local folder to patch (exefs/, game profile, sw2/, or ns2jb-modloader/)']
+]);
+
+function hasValidSessionToken(req) {
+  const hdr = req.headers['x-kv-token'];
+  if (typeof hdr !== 'string') return false;
+  const a = Buffer.from(hdr, 'utf8');
+  const b = Buffer.from(SESSION_TOKEN, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function createLineBuffer(onLine) {
+  let buf = '';
+  return {
+    push(chunk) {
+      buf += String(chunk).replace(/\r\n/g, '\n');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (line) onLine(line);
+      }
+    },
+    flush() {
+      if (buf) {
+        const line = buf;
+        buf = '';
+        onLine(line);
+      }
+    }
+  };
+}
 
 const sseClients = new Set();
 const job = {proc: null, kind: null, status: 'idle', lastOutput: null, progress: null, logs: []};
@@ -49,40 +102,44 @@ function broadcast(event, data) {
   }
 }
 
+function pushLogLine(stream, line) {
+  if (!line) return;
+  const pm = line.match(/^\[KV_PROG\]\s*(\d+)\|(.*)$/);
+  if (pm) {
+    const rawPct = Math.min(100, Math.max(0, Number(pm[1])));
+    const pct = job.status === 'running' ? Math.min(99, rawPct) : rawPct;
+    job.progress = {pct, detail: pm[2].trim()};
+    broadcast('progress', job.progress);
+    return;
+  }
+  const entry = {ts: new Date().toLocaleTimeString(), stream, line};
+  job.logs.push(entry);
+  if (job.logs.length > 500) job.logs.shift();
+  broadcast('log', entry);
+  const m = line.match(/^\s+([A-Za-z]:\\.+)$/);
+  if (m) job.lastOutput = m[1].trim();
+
+  const wm = line.match(/^Wrote\s+(\d+)\/(\d+)\s+files/i);
+  if (wm) {
+    const done = Number(wm[1]), tot = Number(wm[2]);
+    if (tot > 0) {
+      const pct = Math.min(job.status === 'running' ? 99 : 100, Math.round((done / tot) * 100));
+      job.progress = {pct, detail: `Packing romfs.bin: ${done} / ${tot} files`};
+      broadcast('progress', job.progress);
+    }
+  } else {
+    const mm = line.match(/^\[(\d+)\/(\d+)\]\s+Reading exefs\/ for (.+) over MTP/);
+    if (mm) {
+      const cur = Number(mm[1]), tot = Number(mm[2]);
+      job.progress = {pct: Math.min(99, Math.round(((cur - 0.5) / tot) * 100)), detail: `MTP (${cur}/${tot}): ${mm[3]}`};
+      broadcast('progress', job.progress);
+    }
+  }
+}
+
 function pushLog(stream, text) {
   for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
-    if (!line) continue;
-    const pm = line.match(/^\[KV_PROG\]\s*(\d+)\|(.*)$/);
-    if (pm) {
-      const rawPct = Math.min(100, Math.max(0, Number(pm[1])));
-      const pct = job.status === 'running' ? Math.min(99, rawPct) : rawPct;
-      job.progress = {pct, detail: pm[2].trim()};
-      broadcast('progress', job.progress);
-      continue;
-    }
-    const entry = {ts: new Date().toLocaleTimeString(), stream, line};
-    job.logs.push(entry);
-    if (job.logs.length > 500) job.logs.shift();
-    broadcast('log', entry);
-    const m = line.match(/^\s+([A-Za-z]:\\.+)$/);
-    if (m) job.lastOutput = m[1].trim();
-
-    const wm = line.match(/^Wrote\s+(\d+)\/(\d+)\s+files/i);
-    if (wm) {
-      const done = Number(wm[1]), tot = Number(wm[2]);
-      if (tot > 0) {
-        const pct = Math.min(job.status === 'running' ? 99 : 100, Math.round((done / tot) * 100));
-        job.progress = {pct, detail: `Packing romfs.bin: ${done} / ${tot} files`};
-        broadcast('progress', job.progress);
-      }
-    } else {
-      const mm = line.match(/^\[(\d+)\/(\d+)\]\s+Reading exefs\/ for (.+) over MTP/);
-      if (mm) {
-        const cur = Number(mm[1]), tot = Number(mm[2]);
-        job.progress = {pct: Math.min(99, Math.round(((cur - 0.5) / tot) * 100)), detail: `MTP (${cur}/${tot}): ${mm[3]}`};
-        broadcast('progress', job.progress);
-      }
-    }
+    pushLogLine(stream, line);
   }
 }
 
@@ -97,26 +154,30 @@ function getKaihenState() {
   };
 }
 
-function pushKaihenLog(stream, text) {
+function pushKaihenLogLine(stream, line) {
+  if (!line) return;
   let stateChanged = false;
-  for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
-    if (!line) continue;
-    const entry = {ts: new Date().toLocaleTimeString(), stream, line};
-    kaihenJob.logs.push(entry);
-    if (kaihenJob.logs.length > 500) kaihenJob.logs.shift();
-    broadcast('kaihen-log', entry);
+  const entry = {ts: new Date().toLocaleTimeString(), stream, line};
+  kaihenJob.logs.push(entry);
+  if (kaihenJob.logs.length > 500) kaihenJob.logs.shift();
+  broadcast('kaihen-log', entry);
 
-    const cmdMatch = line.match(/\bV=START\([^)]+\)/);
-    if (cmdMatch && kaihenJob.smileBasicCmd !== cmdMatch[0]) {
-      kaihenJob.smileBasicCmd = cmdMatch[0];
-      stateChanged = true;
-    }
-    if (/HEN launch completed!/i.test(line) && !kaihenJob.ready) {
-      kaihenJob.ready = true;
-      stateChanged = true;
-    }
+  const cmdMatch = line.match(/\bV=START\([^)]+\)/);
+  if (cmdMatch && kaihenJob.smileBasicCmd !== cmdMatch[0]) {
+    kaihenJob.smileBasicCmd = cmdMatch[0];
+    stateChanged = true;
+  }
+  if (/HEN launch completed!/i.test(line) && !kaihenJob.ready) {
+    kaihenJob.ready = true;
+    stateChanged = true;
   }
   if (stateChanged) broadcast('kaihen-state', getKaihenState());
+}
+
+function pushKaihenLog(stream, text) {
+  for (const line of String(text).replace(/\r\n/g, '\n').split('\n')) {
+    pushKaihenLogLine(stream, line);
+  }
 }
 
 function detectDrives() {
@@ -186,7 +247,7 @@ function checkNup() {
 
 async function installNupNative() {
   const py = await checkPython();
-  if (!py.ok) throw new Error('Python 3.10+ not found on Windows. Install Python from python.org first.');
+  if (!py.ok) throw new Error('Python 3.9+ not found on Windows. Install Python from python.org first.');
   return new Promise((resolve, reject) => {
     const pyExe = path.join(VENV_DIR, 'Scripts', 'python.exe');
     const pipExe = path.join(VENV_DIR, 'Scripts', 'pip.exe');
@@ -234,7 +295,11 @@ function readBody(req) {
 }
 
 function sendJson(res, status, data) {
-  res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'});
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
   res.end(JSON.stringify(data));
 }
 
@@ -252,10 +317,14 @@ function startWorker(scriptName, flag, payload, kind) {
 
   const proc = spawn(process.execPath, [path.join(__dirname, scriptName), flag, JSON.stringify(payload)], {windowsHide: true});
   job.proc = proc;
-  proc.stdout.on('data', d => pushLog('stdout', d));
-  proc.stderr.on('data', d => pushLog('stderr', d));
+  const outBuf = createLineBuffer(line => pushLogLine('stdout', line));
+  const errBuf = createLineBuffer(line => pushLogLine('stderr', line));
+  proc.stdout.on('data', d => outBuf.push(d));
+  proc.stderr.on('data', d => errBuf.push(d));
   proc.on('error', err => pushLog('stderr', 'Process error: ' + err.message));
   proc.on('close', code => {
+    outBuf.flush();
+    errBuf.flush();
     job.proc = null;
     job.status = code === 0 ? 'done' : 'error';
     if (code === 0 && job.progress) {
@@ -271,11 +340,15 @@ function startWorker(scriptName, flag, payload, kind) {
   });
 }
 
-async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
+async function launchKaihen({kaihenDir, ip}) {
   const targetDir = path.resolve(String(kaihenDir || DEFAULT_PATCHED_DIR).trim());
   const info = inspectKaihenDir(targetDir);
   if (!info.valid) {
     throw new Error(`Invalid kaiHEN folder (missing ro/main, hen/main, or bootstrap.bin): ${targetDir}`);
+  }
+  const ipTrimmed = (ip && String(ip).trim()) ? String(ip).trim() : '';
+  if (ipTrimmed && !IPV4_RE.test(ipTrimmed)) {
+    throw new Error(`Invalid IPv4 address: ${ipTrimmed}`);
   }
 
   kaihenJob.logs = [];
@@ -283,14 +356,14 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
   kaihenJob.stopping = false;
   kaihenJob.ready = false;
   kaihenJob.dir = targetDir;
-  kaihenJob.ip = ip || null;
+  kaihenJob.ip = ipTrimmed || null;
   kaihenJob.smileBasicCmd = null;
   kaihenJob.wslPrefix = null;
   broadcast('kaihen-state', getKaihenState());
 
   let resolvedNs2jb;
   try {
-    resolvedNs2jb = await ensureNs2jb(ns2jbDir, msg => pushKaihenLog('info', msg), {requireNewLayout: info.layout === 'sdcard'});
+    resolvedNs2jb = await ensureNs2jb(DEFAULT_NS2JB_DIR, msg => pushKaihenLog('info', msg), {requireNewLayout: info.layout === 'sdcard'});
   } catch (err) {
     kaihenJob.status = 'error';
     pushKaihenLog('stderr', 'Failed to prepare ns2jb: ' + (err.message || err));
@@ -299,7 +372,7 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
   }
 
   if (info.nativeLfs && info.metaMerge) {
-    pushKaihenLog('info', `Detected KaiVesper-patched kaiHEN ${info.tag || '20261201.1'} (Built-in LayeredFS + meta.bin auto-merge + loose IPS — full compatibility!).`);
+    pushKaihenLog('info', `Detected KaiVesper-patched kaiHEN ${info.tag || KAIHEN_TAG} (Built-in LayeredFS + meta.bin auto-merge + loose IPS — full compatibility!).`);
   } else if (info.nativeLfs) {
     pushKaihenLog('info', `Detected stock kaiHEN ${info.tag || '20261201+'} with Built-in LayeredFS (Tip: use "Patch & Build kaiHEN" to enable meta.bin auto-merge for maximum compatibility).`);
   } else if (!info.patched) {
@@ -307,6 +380,15 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
   }
 
   let proc;
+  let launchTmpDir = null;
+  const cleanupLaunchTmp = () => {
+    if (launchTmpDir) {
+      const dir = launchTmpDir;
+      launchTmpDir = null;
+      try { fs.rmSync(dir, {recursive: true, force: true}); } catch {}
+    }
+  };
+
   if (process.platform === 'win32') {
     const wslNode = await detectWslNode();
     if (!wslNode.ok) {
@@ -318,7 +400,6 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
     }
     const wslNs2jbSrc = toWslPath(resolvedNs2jb);
     const wslTargetDir = toWslPath(targetDir);
-    const ipArg = (ip && String(ip).trim()) ? String(ip).trim() : '';
     const prefix = wslNode.distro ? ['-d', wslNode.distro, '--'] : ['--'];
     kaihenJob.wslPrefix = prefix;
     const shq = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
@@ -328,11 +409,12 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
       'mkdir -p "$HOME/.kaivesper-prep/ns2jb"',
       'cp -rf ' + shq(wslNs2jbSrc) + '/. "$HOME/.kaivesper-prep/ns2jb/"',
       'cd "$HOME/.kaivesper-prep/ns2jb"',
-      'exec ' + shq(wslNode.nodeBin) + ' "$HOME/.kaivesper-prep/ns2jb/hen.cjs" --dir ' + shq(wslTargetDir) + (ipArg ? ' ' + shq(ipArg) : '')
+      'exec ' + shq(wslNode.nodeBin) + ' "$HOME/.kaivesper-prep/ns2jb/hen.cjs" --dir ' + shq(wslTargetDir) + (ipTrimmed ? ' ' + shq(ipTrimmed) : '')
     ].join('\n') + '\n';
-    const scriptWin = path.join(require('node:os').tmpdir(), 'kv-launch-kaihen.sh');
-    fs.writeFileSync(scriptWin, script, {encoding: 'utf8'});
-    pushKaihenLog('info', `Launching kaiHEN via WSL (${wslNode.version}): node hen.cjs --dir "${wslTargetDir}"${ipArg ? ' ' + ipArg : ''}`);
+    launchTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-launch-'));
+    const scriptWin = path.join(launchTmpDir, 'launch.sh');
+    fs.writeFileSync(scriptWin, script, {encoding: 'utf8', mode: 0o600});
+    pushKaihenLog('info', `Launching kaiHEN via WSL (${wslNode.version}): node hen.cjs --dir "${wslTargetDir}"${ipTrimmed ? ' ' + ipTrimmed : ''}`);
     proc = spawn('wsl.exe', [...prefix, 'bash', toWslPath(scriptWin)], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
@@ -340,8 +422,8 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
   } else {
     const henScript = path.join(resolvedNs2jb, 'hen.cjs');
     const args = [henScript, '--dir', targetDir];
-    if (ip && String(ip).trim()) args.push(String(ip).trim());
-    pushKaihenLog('info', `Launching kaiHEN: node hen.cjs --dir "${targetDir}"${ip ? ' ' + ip : ''}`);
+    if (ipTrimmed) args.push(ipTrimmed);
+    pushKaihenLog('info', `Launching kaiHEN: node hen.cjs --dir "${targetDir}"${ipTrimmed ? ' ' + ipTrimmed : ''}`);
     proc = spawn(process.execPath, args, {
       cwd: resolvedNs2jb,
       windowsHide: true,
@@ -349,10 +431,18 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
     });
   }
   kaihenJob.proc = proc;
-  proc.stdout.on('data', d => pushKaihenLog('stdout', d));
-  proc.stderr.on('data', d => pushKaihenLog('stderr', d));
-  proc.on('error', err => pushKaihenLog('stderr', 'Process error: ' + err.message));
+  const outBuf = createLineBuffer(line => pushKaihenLogLine('stdout', line));
+  const errBuf = createLineBuffer(line => pushKaihenLogLine('stderr', line));
+  proc.stdout.on('data', d => outBuf.push(d));
+  proc.stderr.on('data', d => errBuf.push(d));
+  proc.on('error', err => {
+    cleanupLaunchTmp();
+    pushKaihenLog('stderr', 'Process error: ' + err.message);
+  });
   proc.on('close', code => {
+    outBuf.flush();
+    errBuf.flush();
+    cleanupLaunchTmp();
     const wasReady = kaihenJob.ready;
     kaihenJob.proc = null;
     if (!kaihenJob.stopping) stopKaihen();
@@ -363,21 +453,51 @@ async function launchKaihen({kaihenDir, ip, ns2jbDir}) {
 }
 
 const server = http.createServer(async (req, res) => {
+  const hostHdr = String(req.headers.host || '');
+  if (!HOST_RE.test(hostHdr)) {
+    return sendJson(res, 403, {error: 'Forbidden Host header'});
+  }
+
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   const pathname = url.pathname;
 
   try {
+    if (pathname === '/api/ping' && req.method === 'GET') {
+      return sendJson(res, 200, {ok: true, apiVersion: 6});
+    }
+
+    if (pathname.startsWith('/api/')) {
+      const origin = req.headers.origin;
+      if (origin !== undefined && !ORIGIN_RE.test(String(origin))) {
+        return sendJson(res, 403, {error: 'Forbidden cross-origin request'});
+      }
+      const secFetchSite = req.headers['sec-fetch-site'];
+      if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+        return sendJson(res, 403, {error: 'Forbidden cross-site request'});
+      }
+      if (req.method === 'POST') {
+        const ctype = String(req.headers['content-type'] || '').toLowerCase();
+        if (!ctype.startsWith('application/json')) {
+          return sendJson(res, 403, {error: 'Content-Type must be application/json'});
+        }
+        if (!hasValidSessionToken(req)) {
+          return sendJson(res, 403, {error: 'Invalid or missing session token'});
+        }
+      }
+    }
+
     if (pathname === '/api/events' && req.method === 'GET') {
-      res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive'});
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive'
+      });
       res.write(`event: state\ndata: ${JSON.stringify(getJobState())}\n\n`);
       res.write(`event: kaihen-state\ndata: ${JSON.stringify(getKaihenState())}\n\n`);
       sseClients.add(res);
       req.on('close', () => sseClients.delete(res));
       return;
-    }
-
-    if (pathname === '/api/ping' && req.method === 'GET') {
-      return sendJson(res, 200, {ok: true, apiVersion: 6});
     }
 
     if (pathname === '/api/env' && req.method === 'GET') {
@@ -409,7 +529,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/prepare/start' && req.method === 'POST') {
-      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      if (job.status === 'running' || job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
       startWorker('prepare-win.cjs', '--prepare-json', body, 'nup');
       return sendJson(res, 200, {ok: true});
@@ -422,7 +542,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/sw1/start' && req.method === 'POST') {
-      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      if (job.status === 'running' || job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
       startWorker('prepare-win.cjs', '--prepare-sw1-json', body, 'sw1');
       return sendJson(res, 200, {ok: true});
@@ -434,42 +554,51 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/patch-sd' && req.method === 'POST') {
-      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      if (job.status === 'running' || job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
       startWorker('prepare-win.cjs', '--patch-sd-json', body, 'patch-sd');
       return sendJson(res, 200, {ok: true});
     }
 
     if (pathname === '/api/update-nro' && req.method === 'POST') {
-      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      if (job.status === 'running' || job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
-      startWorker('prepare-win.cjs', '--update-nro-json', body, 'update-nro');
+      const safePayload = {
+        sdDrive: body.sdDrive || null,
+        mtpPath: body.mtpPath || null
+      };
+      startWorker('prepare-win.cjs', '--update-nro-json', safePayload, 'update-nro');
       return sendJson(res, 200, {ok: true});
     }
 
     if (pathname === '/api/backup-saves' && req.method === 'POST') {
-      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      if (job.status === 'running' || job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
       startWorker('prepare-win.cjs', '--backup-saves-json', body, 'backup-saves');
       return sendJson(res, 200, {ok: true});
     }
 
     if (pathname === '/api/kaihen/patch' && req.method === 'POST') {
-      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      if (job.status === 'running' || job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
-      startWorker('kaihen-win.cjs', '--patch-json', body, 'kaihen-patch');
+      const safePayload = {
+        stockDir: body.stockDir || null,
+        outDir: body.outDir || null
+      };
+      startWorker('kaihen-win.cjs', '--patch-json', safePayload, 'kaihen-patch');
       return sendJson(res, 200, {ok: true});
     }
 
     if (pathname === '/api/kaihen/download-stock' && req.method === 'POST') {
-      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      if (job.status === 'running' || job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
-      startWorker('kaihen-win.cjs', '--download-stock-json', body, 'kaihen-stock');
+      const safePayload = {outDir: body.outDir || null};
+      startWorker('kaihen-win.cjs', '--download-stock-json', safePayload, 'kaihen-stock');
       return sendJson(res, 200, {ok: true});
     }
 
     if (pathname === '/api/kaihen/install-sd' && req.method === 'POST') {
-      if (job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
+      if (job.status === 'running' || job.proc) return sendJson(res, 409, {error: 'A task is already running!'});
       const body = await readBody(req);
       startWorker('kaihen-win.cjs', '--install-sd-json', body, 'kaihen-install-sd');
       return sendJson(res, 200, {ok: true});
@@ -481,13 +610,18 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/kaihen/start' && req.method === 'POST') {
-      if (kaihenJob.proc) return sendJson(res, 409, {error: 'kaiHEN launcher is already running!'});
+      if (kaihenJob.status === 'running' || kaihenJob.proc) return sendJson(res, 409, {error: 'kaiHEN launcher is already running!'});
       const body = await readBody(req);
       const targetDir = path.resolve(String(body.kaihenDir || DEFAULT_PATCHED_DIR).trim());
       if (!inspectKaihenDir(targetDir).valid) {
         return sendJson(res, 400, {error: `Selected folder is not a valid kaiHEN package (missing ro/main, hen/main, or bootstrap.bin): ${targetDir}`});
       }
-      launchKaihen(body).catch(err => {
+      const ipStr = (body.ip && String(body.ip).trim()) ? String(body.ip).trim() : '';
+      if (ipStr && !IPV4_RE.test(ipStr)) {
+        return sendJson(res, 400, {error: 'Invalid IPv4 address'});
+      }
+      kaihenJob.status = 'running';
+      launchKaihen({kaihenDir: targetDir, ip: ipStr || null}).catch(err => {
         kaihenJob.status = 'error';
         pushKaihenLog('stderr', err.message || String(err));
         broadcast('kaihen-state', getKaihenState());
@@ -535,17 +669,35 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/dialog/folder' && req.method === 'POST') {
       const body = await readBody(req);
-      const desc = body.description || 'Select folder';
+      const rawDesc = typeof body.description === 'string' ? body.description.trim() : '';
+      const desc = FOLDER_DIALOG_DESCRIPTIONS.get(rawDesc) || 'Select folder';
       const chosen = await pickFolder({description: desc});
       return sendJson(res, 200, {path: chosen});
     }
 
     if (pathname === '/api/open-folder' && req.method === 'POST') {
       const body = await readBody(req);
-      if (!body.path || !fs.existsSync(body.path)) {
-        return sendJson(res, 404, {error: 'Output folder not found: ' + (body.path || '')});
+      const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
+      if (!rawPath) {
+        return sendJson(res, 400, {error: 'Missing folder path'});
       }
-      openInExplorer(body.path);
+      if (/^(\\\\|\/\/)/.test(rawPath)) {
+        return sendJson(res, 400, {error: 'UNC network paths are not allowed'});
+      }
+      const resolved = path.resolve(rawPath);
+      if (/^\\\\/.test(resolved)) {
+        return sendJson(res, 400, {error: 'UNC network paths are not allowed'});
+      }
+      let st;
+      try {
+        st = fs.lstatSync(resolved);
+      } catch {
+        return sendJson(res, 404, {error: 'Output folder not found: ' + resolved});
+      }
+      if (!st.isDirectory()) {
+        return sendJson(res, 400, {error: 'Path is not a directory: ' + resolved});
+      }
+      openInExplorer(resolved);
       return sendJson(res, 200, {ok: true});
     }
 
@@ -558,13 +710,45 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return sendJson(res, 405, {error: 'Method Not Allowed'});
+    }
+
     const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
     const filePath = path.resolve(PUBLIC_DIR, rel);
     if (!filePath.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-      res.writeHead(404); return res.end('Not Found');
+      res.writeHead(404, SECURITY_HEADERS);
+      return res.end('Not Found');
     }
-    res.writeHead(200, {'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream', 'Cache-Control': 'no-store'});
-    fs.createReadStream(filePath).pipe(res);
+    if (rel === 'index.html') {
+      const html = fs.readFileSync(filePath, 'utf8');
+      const tokenMeta = `  <meta name="kv-token" content="${SESSION_TOKEN}" />\n`;
+      const injected = /<\/head>/i.test(html)
+        ? html.replace(/<\/head>/i, tokenMeta + '</head>')
+        : tokenMeta + html;
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': MIME['.html'],
+        'Cache-Control': 'no-store'
+      });
+      return res.end(req.method === 'HEAD' ? undefined : injected);
+    }
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream',
+      'Cache-Control': 'no-store'
+    });
+    if (req.method === 'HEAD') return res.end();
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(500, SECURITY_HEADERS);
+        res.end('Internal Read Error');
+      } else {
+        res.end();
+      }
+    });
+    stream.pipe(res);
   } catch (err) {
     sendJson(res, 500, {error: err.message || String(err)});
   }

@@ -39,10 +39,29 @@ function Get-MtpStorageFolder([string]$storagePath) {
   return $null
 }
 
+function Test-SafeMtpName([string]$name) {
+  if ([string]::IsNullOrWhiteSpace($name)) { return $false }
+  if ($name -eq '.' -or $name -eq '..') { return $false }
+  if ($name.IndexOfAny([char[]]@('/', '\', ':', [char]0)) -ge 0) { return $false }
+  return $true
+}
+
+function Test-SafeRelPath([string]$relPath) {
+  if ([string]::IsNullOrWhiteSpace($relPath)) { return $false }
+  if ($relPath.IndexOf([char]0) -ge 0 -or $relPath.Contains(':')) { return $false }
+  $parts = $relPath -split '[\\/]' | Where-Object { $_ -ne '' }
+  if ($parts.Count -eq 0) { return $false }
+  foreach ($p in $parts) {
+    if (-not (Test-SafeMtpName $p)) { return $false }
+  }
+  return $true
+}
+
 function Navigate-RelFolder($rootFolder, [string]$relPath, [bool]$createMissing = $false) {
   $cur = $rootFolder
   $parts = $relPath -split '[\\/]' | Where-Object { $_ -ne '' }
   foreach ($p in $parts) {
+    if (-not (Test-SafeMtpName $p)) { throw "Invalid MTP path segment: $p" }
     $child = Find-ChildItem $cur $p
     if (-not $child) {
       if (-not $createMissing) { return $null }
@@ -62,19 +81,23 @@ function Navigate-RelFolder($rootFolder, [string]$relPath, [bool]$createMissing 
 
 function Wait-LocalFileReady([string]$filePath, [int]$timeoutMs = 120000) {
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  $lastSize = -1
+  $lastSize = -1L
   $stableCount = 0
   while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
     if (Test-Path -LiteralPath $filePath) {
       try {
         $fi = Get-Item -LiteralPath $filePath
         $fs = [System.IO.File]::Open($filePath, 'Open', 'Read', 'None')
-        $fs.Close()
-        if ($fi.Length -eq $lastSize -and $fi.Length -gt 0) {
+        try {
+          $len = $fi.Length
+        } finally {
+          $fs.Dispose()
+        }
+        if ($len -eq $lastSize -and $len -ge 0) {
           $stableCount++
           if ($stableCount -ge 2) { return $true }
         } else {
-          $lastSize = $fi.Length
+          $lastSize = $len
           $stableCount = 0
         }
       } catch {
@@ -115,7 +138,7 @@ if ($Action -eq 'list') {
 
 $storageFolder = Get-MtpStorageFolder $StoragePath
 if (-not $storageFolder) {
-  throw "MTP device/storage not found (is Switch 2 still connected via OunceMTP?)."
+  throw "MTP device/storage not found (is Switch 2 still connected via Kai-MTP or OunceMTP?)."
 }
 
 if ($Action -eq 'scan') {
@@ -126,11 +149,11 @@ if ($Action -eq 'scan') {
   }
 
   $games = @()
-  foreach ($gen in @('sw2', 'sw1')) {
+  foreach ($gen in @('sw2', 's2e', 'sw1')) {
     $genItem = Find-ChildItem $ml $gen
     if (-not $genItem -or -not $genItem.IsFolder) { continue }
     foreach ($gItem in $genItem.GetFolder.Items()) {
-      if (-not $gItem.IsFolder -or $gItem.Name.StartsWith('.')) { continue }
+      if (-not $gItem.IsFolder -or $gItem.Name.StartsWith('.') -or -not (Test-SafeMtpName $gItem.Name)) { continue }
       $gf = $gItem.GetFolder
       $exefsItem = Find-ChildItem $gf 'exefs'
       $exefsNspItem = Find-ChildItem $gf 'exefs.nsp'
@@ -157,7 +180,7 @@ if ($Action -eq 'scan') {
       $gamesDir = Find-ChildItem $tidItem.GetFolder 'games'
       if (-not $gamesDir -or -not $gamesDir.IsFolder) { continue }
       foreach ($gItem in $gamesDir.GetFolder.Items()) {
-        if (-not $gItem.IsFolder -or $gItem.Name.StartsWith('.')) { continue }
+        if (-not $gItem.IsFolder -or $gItem.Name.StartsWith('.') -or -not (Test-SafeMtpName $gItem.Name)) { continue }
         $gf = $gItem.GetFolder
         $exefsItem = Find-ChildItem $gf 'exefs'
         $exefsNspItem = Find-ChildItem $gf 'exefs.nsp'
@@ -202,6 +225,7 @@ if ($Action -eq 'scan') {
         $cfgText = Get-Content -LiteralPath $localCfg -Raw -ErrorAction SilentlyContinue
         if ($cfgText -notmatch '(?m)^src_dir=(.+)$') { continue }
         $srcRel = ($Matches[1].Trim() -replace '^sdmc:/', '' -replace '\\', '/').Trim('/')
+        if (-not (Test-SafeRelPath $srcRel)) { continue }
         $profName = if ($cfgText -match '(?m)^name=(.+)$') { $Matches[1].Trim() } else { $tid }
         $gen = if ($tid.StartsWith('01')) { 'sw1' } else { 'sw2' }
         $stagedRel = "kaihen/contents/$tid"
@@ -258,7 +282,7 @@ if ($Action -eq 'pull') {
   if ($exefsItem -and $exefsItem.IsFolder) {
     $destSh = $sh.NameSpace($exefsDest)
     foreach ($f in $exefsItem.GetFolder.Items()) {
-      if ($f.IsFolder) { continue }
+      if ($f.IsFolder -or -not (Test-SafeMtpName $f.Name)) { continue }
       $n = $f.Name.ToLowerInvariant()
       # KaiVesper creates empty subsdk*.stub markers for unused Host modules.
       # Only real subsdk executables are needed for SDK patch detection.
@@ -273,7 +297,7 @@ if ($Action -eq 'pull') {
   if ($patchesItem -and $patchesItem.IsFolder) {
     $destPSh = $sh.NameSpace($patchDest)
     foreach ($f in $patchesItem.GetFolder.Items()) {
-      if ($f.IsFolder) { continue }
+      if ($f.IsFolder -or -not (Test-SafeMtpName $f.Name)) { continue }
       if ($f.Name -like '*.ips32') {
         $destPSh.CopyHere($f, 20)
         Wait-LocalFileReady (Join-Path $patchDest $f.Name) | Out-Null
@@ -300,13 +324,17 @@ if ($Action -eq 'pulltree') {
   }
   function Copy-MtpRecursive($mtpFolder, [string]$localDir) {
     New-Item -ItemType Directory -Force -Path $localDir | Out-Null
+    $rootFull = [System.IO.Path]::GetFullPath($localDir).TrimEnd('\', '/') + '\'
     $destSh = $sh.NameSpace($localDir)
     foreach ($it in $mtpFolder.Items()) {
+      if (-not (Test-SafeMtpName $it.Name)) { continue }
+      $targetPath = [System.IO.Path]::GetFullPath((Join-Path $localDir $it.Name))
+      if (-not $targetPath.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
       if ($it.IsFolder) {
-        Copy-MtpRecursive $it.GetFolder (Join-Path $localDir $it.Name)
+        Copy-MtpRecursive $it.GetFolder $targetPath
       } else {
         $destSh.CopyHere($it, 20)
-        Wait-LocalFileReady (Join-Path $localDir $it.Name) | Out-Null
+        Wait-LocalFileReady $targetPath | Out-Null
       }
     }
   }
@@ -408,11 +436,20 @@ public static class MtpWpdPush {
         void Cancel();
     }
 
+    [ComImport, Guid("dada2357-e0ad-492e-98db-dd61c53ba353"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPortableDeviceKeyCollection {
+        void GetCount(out uint pcElems);
+        void GetAt(uint dwIndex, out PROPERTYKEY pKey);
+        void Add(ref PROPERTYKEY Key);
+        void Clear();
+        void RemoveAt(uint dwIndex);
+    }
+
     [ComImport, Guid("7f6d695c-03df-4439-a809-59266beee3a6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IPortableDeviceProperties {
         void GetSupportedProperties([MarshalAs(UnmanagedType.LPWStr)] string pszObjectID, out IntPtr ppKeys);
         void GetPropertyAttributes([MarshalAs(UnmanagedType.LPWStr)] string pszObjectID, ref PROPERTYKEY Key, out IPortableDeviceValues ppAttributes);
-        void GetValues([MarshalAs(UnmanagedType.LPWStr)] string pszObjectID, IntPtr pKeys, out IPortableDeviceValues ppValues);
+        void GetValues([MarshalAs(UnmanagedType.LPWStr)] string pszObjectID, IPortableDeviceKeyCollection pKeys, out IPortableDeviceValues ppValues);
     }
 
     [ComImport, Guid("6a96ed84-7c73-4480-9938-bf5af477d426"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -447,8 +484,46 @@ public static class MtpWpdPush {
     static readonly Guid WPD_CONTENT_TYPE_GENERIC_FILE = new Guid("0085E0A6-8D34-45D7-BC5C-447E59C73D48");
     static readonly Guid WPD_OBJECT_FORMAT_UNSPECIFIED = new Guid("30000000-AE6C-4804-98BA-C57B46965FE7");
     static readonly Guid WPD_OBJECT_FORMAT_ASSOCIATION = new Guid("30010000-AE6C-4804-98BA-C57B46965FE7");
+    static readonly Type CLSID_PortableDeviceValues = Type.GetTypeFromCLSID(new Guid("0c15d503-d017-47ce-9016-7b3f978721cc"));
+    static readonly Type CLSID_PortableDevicePropVariantCollection = Type.GetTypeFromCLSID(new Guid("08a99e2f-6d6d-4b80-af5a-baf2bcbe4cb9"));
+    static readonly Type CLSID_PortableDeviceKeyCollection = Type.GetTypeFromCLSID(new Guid("de2d022d-2480-43be-97f0-d1fa2cf98f4f"));
+    static readonly Type CLSID_PortableDeviceManager = Type.GetTypeFromCLSID(new Guid("0af10cec-2ecd-4b92-9581-34f6ae0637f3"));
+    static readonly Type CLSID_PortableDeviceFTM = Type.GetTypeFromCLSID(new Guid("f7c0039a-4762-488a-b4b3-760ef9a1ba9b"));
     public static long LastTransferredBytes = 0;
     public static bool UsedTurbo = false;
+
+    sealed class ChildEntry {
+        public string Id;
+        public bool IsFolder;
+    }
+
+    sealed class PinnedIoBuffers : IDisposable {
+        public readonly byte[] BufA;
+        public readonly byte[] BufB;
+        public readonly IntPtr PtrA;
+        public readonly IntPtr PtrB;
+        GCHandle _pinA;
+        GCHandle _pinB;
+
+        public PinnedIoBuffers(int size) {
+            BufA = new byte[size];
+            BufB = new byte[size];
+            _pinA = GCHandle.Alloc(BufA, GCHandleType.Pinned);
+            try {
+                _pinB = GCHandle.Alloc(BufB, GCHandleType.Pinned);
+            } catch {
+                _pinA.Free();
+                throw;
+            }
+            PtrA = _pinA.AddrOfPinnedObject();
+            PtrB = _pinB.AddrOfPinnedObject();
+        }
+
+        public void Dispose() {
+            if (_pinA.IsAllocated) _pinA.Free();
+            if (_pinB.IsAllocated) _pinB.Free();
+        }
+    }
 
     static void SafeRelease(object comObj) {
         if (comObj != null && Marshal.IsComObject(comObj)) {
@@ -457,11 +532,30 @@ public static class MtpWpdPush {
     }
 
     static IPortableDeviceValues NewValues() {
-        return (IPortableDeviceValues)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("0c15d503-d017-47ce-9016-7b3f978721cc")));
+        return (IPortableDeviceValues)Activator.CreateInstance(CLSID_PortableDeviceValues);
+    }
+
+    static IPortableDeviceKeyCollection BuildChildKeys() {
+        var keys = (IPortableDeviceKeyCollection)Activator.CreateInstance(CLSID_PortableDeviceKeyCollection);
+        var k1 = WPD_OBJECT_ORIGINAL_FILE_NAME; keys.Add(ref k1);
+        var k2 = WPD_OBJECT_NAME; keys.Add(ref k2);
+        var k3 = WPD_OBJECT_CONTENT_TYPE; keys.Add(ref k3);
+        var k4 = WPD_OBJECT_FORMAT; keys.Add(ref k4);
+        return keys;
+    }
+
+    static int CountChar(string s, char c) {
+        int n = 0;
+        if (s != null) {
+            for (int i = 0; i < s.Length; i++) {
+                if (s[i] == c) n++;
+            }
+        }
+        return n;
     }
 
     static string PickDeviceId(string shellStoragePath) {
-        var mgr = (IPortableDeviceManager)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("0af10cec-2ecd-4b92-9581-34f6ae0637f3")));
+        var mgr = (IPortableDeviceManager)Activator.CreateInstance(CLSID_PortableDeviceManager);
         try {
             uint count = 0;
             mgr.GetDevices(null, ref count);
@@ -478,11 +572,14 @@ public static class MtpWpdPush {
             foreach (string d in devs) {
                 string ld = (d ?? "").ToLowerInvariant();
                 if (ld.Contains("vid_057e") && lowerHint.Contains("vid_057e")) return d;
-                if (ld.Contains("kaimtp") || ld.Contains("kai-mtp") || ld.Contains("ounce-mtp")) return d;
+                if (ld.Contains("kaimtp") || ld.Contains("kai-mtp") || ld.Contains("ounce-mtp") || ld.Contains("ouncemtp")) return d;
             }
             foreach (string d in devs) {
                 string ld = (d ?? "").ToLowerInvariant();
                 if (ld.Contains("vid_057e")) return d;
+            }
+            if (!string.IsNullOrEmpty(lowerHint)) {
+                throw new Exception("Could not match selected MTP device among " + count + " connected WPD devices. Disconnect other MTP devices or re-select Switch 2.");
             }
             return devs[0];
         } finally {
@@ -492,7 +589,7 @@ public static class MtpWpdPush {
 
     static string OpenStorage(string shellStoragePath, out IPortableDevice dev, out IPortableDeviceContent content, out IPortableDeviceProperties props) {
         string pnpId = PickDeviceId(shellStoragePath);
-        dev = (IPortableDevice)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("f7c0039a-4762-488a-b4b3-760ef9a1ba9b")));
+        dev = (IPortableDevice)Activator.CreateInstance(CLSID_PortableDeviceFTM);
         var clientInfo = NewValues();
         try { dev.Open(pnpId, clientInfo); } finally { SafeRelease(clientInfo); }
         dev.Content(out content);
@@ -532,32 +629,8 @@ public static class MtpWpdPush {
         }
     }
 
-    static bool IsFolderObject(IPortableDeviceProperties props, string objId) {
-        IPortableDeviceValues vals = null;
-        try {
-            props.GetValues(objId, IntPtr.Zero, out vals);
-            try {
-                Guid ct;
-                var kc = WPD_OBJECT_CONTENT_TYPE;
-                vals.GetGuidValue(ref kc, out ct);
-                if (ct == WPD_CONTENT_TYPE_FOLDER) return true;
-            } catch {}
-            try {
-                Guid fmt;
-                var kf = WPD_OBJECT_FORMAT;
-                vals.GetGuidValue(ref kf, out fmt);
-                if (fmt == WPD_OBJECT_FORMAT_ASSOCIATION) return true;
-            } catch {}
-            return false;
-        } catch {
-            return false;
-        } finally {
-            SafeRelease(vals);
-        }
-    }
-
     static void DeleteObjectById(IPortableDeviceContent content, string objId, bool recursive) {
-        var col = (IPortableDevicePropVariantCollection)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("08a99e2f-6d6d-4b80-af5a-baf2bcbe4cb9")));
+        var col = (IPortableDevicePropVariantCollection)Activator.CreateInstance(CLSID_PortableDevicePropVariantCollection);
         IPortableDevicePropVariantCollection res = null;
         try {
             PROPVARIANT pv = new PROPVARIANT();
@@ -571,15 +644,16 @@ public static class MtpWpdPush {
         }
     }
 
-    static Dictionary<string, string> GetChildrenMap(
+    static Dictionary<string, ChildEntry> GetChildrenMap(
         IPortableDeviceContent content,
         IPortableDeviceProperties props,
+        IPortableDeviceKeyCollection childKeys,
         string parentId,
-        Dictionary<string, Dictionary<string, string>> cache
+        Dictionary<string, Dictionary<string, ChildEntry>> cache
     ) {
-        Dictionary<string, string> map;
+        Dictionary<string, ChildEntry> map;
         if (cache.TryGetValue(parentId, out map)) return map;
-        map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        map = new Dictionary<string, ChildEntry>(StringComparer.OrdinalIgnoreCase);
         IEnumPortableDeviceObjectIDs en = null;
         try {
             content.EnumObjects(0, parentId, null, out en);
@@ -591,14 +665,29 @@ public static class MtpWpdPush {
                 for (int i = 0; i < fetched; i++) {
                     IPortableDeviceValues vals = null;
                     try {
-                        props.GetValues(ids[i], IntPtr.Zero, out vals);
+                        props.GetValues(ids[i], childKeys, out vals);
                         string nm = null;
                         try { var k = WPD_OBJECT_ORIGINAL_FILE_NAME; vals.GetStringValue(ref k, out nm); } catch {}
                         if (string.IsNullOrEmpty(nm)) {
                             try { var k = WPD_OBJECT_NAME; vals.GetStringValue(ref k, out nm); } catch {}
                         }
                         if (!string.IsNullOrEmpty(nm) && !map.ContainsKey(nm)) {
-                            map[nm] = ids[i];
+                            bool isFolder = false;
+                            try {
+                                Guid ct;
+                                var kc = WPD_OBJECT_CONTENT_TYPE;
+                                vals.GetGuidValue(ref kc, out ct);
+                                if (ct == WPD_CONTENT_TYPE_FOLDER) isFolder = true;
+                            } catch {}
+                            if (!isFolder) {
+                                try {
+                                    Guid fmt;
+                                    var kf = WPD_OBJECT_FORMAT;
+                                    vals.GetGuidValue(ref kf, out fmt);
+                                    if (fmt == WPD_OBJECT_FORMAT_ASSOCIATION) isFolder = true;
+                                } catch {}
+                            }
+                            map[nm] = new ChildEntry { Id = ids[i], IsFolder = isFolder };
                         }
                     } catch {
                     } finally {
@@ -617,9 +706,10 @@ public static class MtpWpdPush {
     static string EnsureFolderPath(
         IPortableDeviceContent content,
         IPortableDeviceProperties props,
+        IPortableDeviceKeyCollection childKeys,
         string storageId,
         string relPath,
-        Dictionary<string, Dictionary<string, string>> childCache,
+        Dictionary<string, Dictionary<string, ChildEntry>> childCache,
         Dictionary<string, string> dirIdCache
     ) {
         string norm = (relPath ?? "").Replace('\\', '/').Trim('/');
@@ -636,11 +726,12 @@ public static class MtpWpdPush {
                 curId = knownId;
                 continue;
             }
-            var children = GetChildrenMap(content, props, curId, childCache);
-            string nextId = null;
-            children.TryGetValue(seg, out nextId);
-            if (nextId != null && !IsFolderObject(props, nextId)) {
-                DeleteObjectById(content, nextId, false);
+            var children = GetChildrenMap(content, props, childKeys, curId, childCache);
+            ChildEntry entry = null;
+            children.TryGetValue(seg, out entry);
+            string nextId = entry != null ? entry.Id : null;
+            if (entry != null && !entry.IsFolder) {
+                DeleteObjectById(content, entry.Id, false);
                 children.Remove(seg);
                 nextId = null;
             }
@@ -658,14 +749,16 @@ public static class MtpWpdPush {
                 }
                 if (string.IsNullOrEmpty(nextId)) {
                     childCache.Remove(curId);
-                    children = GetChildrenMap(content, props, curId, childCache);
-                    children.TryGetValue(seg, out nextId);
+                    children = GetChildrenMap(content, props, childKeys, curId, childCache);
+                    ChildEntry resolved = null;
+                    children.TryGetValue(seg, out resolved);
+                    nextId = resolved != null ? resolved.Id : null;
                     if (string.IsNullOrEmpty(nextId)) throw new Exception("Failed to resolve created MTP folder: " + seg);
                 } else {
-                    children[seg] = nextId;
-                    // Newly created directory starts empty — skip EnumObjects on it!
+                    children[seg] = new ChildEntry { Id = nextId, IsFolder = true };
+                    // Newly created directory starts empty -- skip EnumObjects on it!
                     if (!childCache.ContainsKey(nextId)) {
-                        childCache[nextId] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        childCache[nextId] = new Dictionary<string, ChildEntry>(StringComparer.OrdinalIgnoreCase);
                     }
                 }
             }
@@ -698,7 +791,7 @@ public static class MtpWpdPush {
                 : string.Format(CultureInfo.InvariantCulture, "{0:0.0} / {1:0.0} MB", DoneBytes / 1048576.0, TotalBytes / 1048576.0);
             string tag = string.IsNullOrEmpty(Label) ? "MTP upload" : Label;
             string suffix = string.IsNullOrEmpty(curName) ? "" : (" [" + curName + "]");
-            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "[KV_PROG] {0}|{1}{2}: {3} · {4:0.0} MB/s · ETA {5}", pct, tag, suffix, szStr, mbps, eta));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "[KV_PROG] {0}|{1}{2}: {3} \u00B7 {4:0.0} MB/s \u00B7 ETA {5}", pct, tag, suffix, szStr, mbps, eta));
             Console.Out.Flush();
             LastReportMs = nowMs;
             LastPct = pct;
@@ -708,21 +801,21 @@ public static class MtpWpdPush {
     static void UploadOneFile(
         IPortableDeviceContent content,
         IPortableDeviceProperties props,
+        IPortableDeviceKeyCollection childKeys,
         string parentId,
         string localFile,
         string destFileName,
-        Dictionary<string, Dictionary<string, string>> childCache,
+        Dictionary<string, Dictionary<string, ChildEntry>> childCache,
         ProgressState prog,
         string displayRelName
     ) {
         string fileName = string.IsNullOrEmpty(destFileName) ? Path.GetFileName(localFile) : destFileName;
-        var children = GetChildrenMap(content, props, parentId, childCache);
-        string existingId;
-        if (children.TryGetValue(fileName, out existingId) && !string.IsNullOrEmpty(existingId)) {
-            bool isDir = IsFolderObject(props, existingId);
-            DeleteObjectById(content, existingId, isDir);
+        var children = GetChildrenMap(content, props, childKeys, parentId, childCache);
+        ChildEntry existing;
+        if (children.TryGetValue(fileName, out existing) && existing != null && !string.IsNullOrEmpty(existing.Id)) {
+            DeleteObjectById(content, existing.Id, existing.IsFolder);
             children.Remove(fileName);
-            if (isDir) childCache.Remove(existingId);
+            if (existing.IsFolder) childCache.Remove(existing.Id);
         }
 
         FileInfo fi = new FileInfo(localFile);
@@ -897,11 +990,11 @@ public static class MtpWpdPush {
         public bool IsUsb3 { get { return UsbMps >= 1024; } }
 
         static ITurboPortableDeviceValues NewTurboVals() {
-            return (ITurboPortableDeviceValues)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("0c15d503-d017-47ce-9016-7b3f978721cc")));
+            return (ITurboPortableDeviceValues)Activator.CreateInstance(CLSID_PortableDeviceValues);
         }
 
         static ITurboPropVariantCollection MakeParams(params uint[] ps) {
-            var col = (ITurboPropVariantCollection)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("08a99e2f-6d6d-4b80-af5a-baf2bcbe4cb9")));
+            var col = (ITurboPropVariantCollection)Activator.CreateInstance(CLSID_PortableDevicePropVariantCollection);
             foreach (uint v in ps) {
                 var pv = new PROPVARIANT();
                 pv.vt = 19; // VT_UI4
@@ -940,7 +1033,7 @@ public static class MtpWpdPush {
             KaiMtpTurboSession s = null;
             try {
                 string pnpId = PickDeviceId(shellStoragePath);
-                var dev = (ITurboPortableDevice)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("f7c0039a-4762-488a-b4b3-760ef9a1ba9b")));
+                var dev = (ITurboPortableDevice)Activator.CreateInstance(CLSID_PortableDeviceFTM);
                 var info = NewTurboVals();
                 try {
                     info.SetStringValue(ref PK_CLI_NAME, "KaiVesper Prep");
@@ -1101,29 +1194,38 @@ public static class MtpWpdPush {
                 string ctx;
                 if (res.GetStringValue(ref PK_XFER_CTX, out ctx) < 0 || string.IsNullOrEmpty(ctx))
                     throw new IOException("Kai-MTP missing write context");
-                IntPtr nbuf = EnsureNativeBuf(Math.Max(data.Length, 1));
-                int pos = 0;
-                while (pos < data.Length) {
-                    int n = Math.Min((int)_maxSliceSz, data.Length - pos);
-                    Marshal.Copy(data, pos, nbuf, n);
-                    ITurboPortableDeviceValues wp = null, wres = null;
-                    try {
-                        wp = NewTurboVals();
-                        wp.SetGuidValue(ref PK_CMD_CAT, ref CAT_MTPEXT);
-                        wp.SetUnsignedIntegerValue(ref PK_CMD_ID, CMD_WRITE_DATA);
-                        wp.SetStringValue(ref PK_XFER_CTX, ctx);
-                        wp.SetBufferValue(ref PK_XFER_DATA, nbuf, (uint)n);
-                        wp.SetUnsignedIntegerValue(ref PK_TO_WRITE, (uint)n);
-                        hr = CheckHr(_dev.SendCommand(0, wp, out wres), wres);
-                        if (hr < 0) throw new IOException("Kai-MTP write data hr=0x" + hr.ToString("X8"));
-                        uint written = (uint)n;
-                        wres.GetUnsignedIntegerValue(ref PK_BYTES_WRITTEN, out written);
-                        if (written == 0) throw new IOException("Kai-MTP zero bytes written");
-                        pos += (int)written;
-                    } finally {
-                        SafeRelease(wres);
-                        SafeRelease(wp);
+                GCHandle dataPin = new GCHandle();
+                try {
+                    IntPtr dataPtr = IntPtr.Zero;
+                    if (data.Length > 0) {
+                        dataPin = GCHandle.Alloc(data, GCHandleType.Pinned);
+                        dataPtr = dataPin.AddrOfPinnedObject();
                     }
+                    int pos = 0;
+                    while (pos < data.Length) {
+                        int n = Math.Min((int)_maxSliceSz, data.Length - pos);
+                        IntPtr slicePtr = new IntPtr(dataPtr.ToInt64() + pos);
+                        ITurboPortableDeviceValues wp = null, wres = null;
+                        try {
+                            wp = NewTurboVals();
+                            wp.SetGuidValue(ref PK_CMD_CAT, ref CAT_MTPEXT);
+                            wp.SetUnsignedIntegerValue(ref PK_CMD_ID, CMD_WRITE_DATA);
+                            wp.SetStringValue(ref PK_XFER_CTX, ctx);
+                            wp.SetBufferValue(ref PK_XFER_DATA, slicePtr, (uint)n);
+                            wp.SetUnsignedIntegerValue(ref PK_TO_WRITE, (uint)n);
+                            hr = CheckHr(_dev.SendCommand(0, wp, out wres), wres);
+                            if (hr < 0) throw new IOException("Kai-MTP write data hr=0x" + hr.ToString("X8"));
+                            uint written = (uint)n;
+                            wres.GetUnsignedIntegerValue(ref PK_BYTES_WRITTEN, out written);
+                            if (written == 0) throw new IOException("Kai-MTP zero bytes written");
+                            pos += (int)written;
+                        } finally {
+                            SafeRelease(wres);
+                            SafeRelease(wp);
+                        }
+                    }
+                } finally {
+                    if (dataPin.IsAllocated) dataPin.Free();
                 }
                 ep = NewTurboVals();
                 ep.SetGuidValue(ref PK_CMD_CAT, ref CAT_MTPEXT);
@@ -1144,7 +1246,7 @@ public static class MtpWpdPush {
         }
 
         void WriteChunkStream(int slot, long fileOffset, FileStream fs, int len,
-                              byte[] ioBufA, byte[] ioBufB, ProgressState prog, string displayRelName) {
+                              PinnedIoBuffers io, ProgressState prog, string displayRelName) {
             ulong o = (ulong)fileOffset;
             ITurboPortableDeviceValues p = null, res = null, ep = null, eres = null;
             ITurboPropVariantCollection opParams = null;
@@ -1164,9 +1266,8 @@ public static class MtpWpdPush {
                 if (res.GetStringValue(ref PK_XFER_CTX, out ctx) < 0 || string.IsNullOrEmpty(ctx))
                     throw new IOException("Kai-MTP missing transfer context");
 
-                int sliceSz = (int)Math.Min((ulong)_maxSliceSz, (ulong)Math.Min(ioBufA.Length, len));
+                int sliceSz = (int)Math.Min((ulong)_maxSliceSz, (ulong)Math.Min(io.BufA.Length, len));
                 if (sliceSz < 1) sliceSz = 1;
-                IntPtr nbuf = EnsureNativeBuf(sliceSz);
 
                 fs.Seek(fileOffset, SeekOrigin.Begin);
                 Func<byte[], int, int> readExact = (dst, want) => {
@@ -1180,7 +1281,8 @@ public static class MtpWpdPush {
                 };
 
                 int pos = 0;
-                byte[] curBuf = ioBufA, nextBuf = ioBufB;
+                byte[] curBuf = io.BufA, nextBuf = io.BufB;
+                IntPtr curPtr = io.PtrA, nextPtr = io.PtrB;
                 int curN = Math.Min(sliceSz, len);
                 readExact(curBuf, curN);
 
@@ -1193,14 +1295,14 @@ public static class MtpWpdPush {
                     try {
                         while (sentInSlice < curN) {
                             int n = Math.Min(sliceSz, curN - sentInSlice);
-                            Marshal.Copy(curBuf, sentInSlice, nbuf, n);
+                            IntPtr slicePtr = new IntPtr(curPtr.ToInt64() + sentInSlice);
                             ITurboPortableDeviceValues wp = null, wres = null;
                             try {
                                 wp = NewTurboVals();
                                 wp.SetGuidValue(ref PK_CMD_CAT, ref CAT_MTPEXT);
                                 wp.SetUnsignedIntegerValue(ref PK_CMD_ID, CMD_WRITE_DATA);
                                 wp.SetStringValue(ref PK_XFER_CTX, ctx);
-                                wp.SetBufferValue(ref PK_XFER_DATA, nbuf, (uint)n);
+                                wp.SetBufferValue(ref PK_XFER_DATA, slicePtr, (uint)n);
                                 wp.SetUnsignedIntegerValue(ref PK_TO_WRITE, (uint)n);
 
                                 hr = CheckHr(_dev.SendCommand(0, wp, out wres), wres);
@@ -1232,6 +1334,7 @@ public static class MtpWpdPush {
                     if (prefetch != null) {
                         curN = prefetch.Result;
                         byte[] tmp = curBuf; curBuf = nextBuf; nextBuf = tmp;
+                        IntPtr tmpPtr = curPtr; curPtr = nextPtr; nextPtr = tmpPtr;
                     }
                 }
 
@@ -1289,7 +1392,7 @@ public static class MtpWpdPush {
         public void CommitSlot(int slot) { ExecNoData(OP_COMMIT, (uint)slot); }
         public void AbortSlot(int slot)  { try { ExecNoData(OP_ABORT, (uint)slot); } catch {} }
 
-        public void UploadFile(string remoteFile, string localFile, byte[] ioBufA, byte[] ioBufB, ProgressState prog, string displayRelName) {
+        public void UploadFile(string remoteFile, string localFile, PinnedIoBuffers io, ProgressState prog, string displayRelName) {
             FileInfo fi = new FileInfo(localFile);
             long total = fi.Length;
             int chunkSz = IsUsb3 ? (64 * 1024 * 1024) : (8 * 1024 * 1024);
@@ -1302,7 +1405,7 @@ public static class MtpWpdPush {
                         long off = 0;
                         while (off < total) {
                             int take = (int)Math.Min((long)chunkSz, total - off);
-                            WriteChunkStream(slot, off, fs, take, ioBufA, ioBufB, prog, displayRelName);
+                            WriteChunkStream(slot, off, fs, take, io, prog, displayRelName);
                             off += take;
                         }
                     }
@@ -1352,15 +1455,16 @@ public static class MtpWpdPush {
                 };
                 if (prog.Enabled) {
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                        "      [MTP] Kai-MTP v{0} Turbo active ({1}, {2} MiB chunks / 4 MiB DMA) — uploading {3} ({4:0.00} GB)...",
+                        "      [MTP] Kai-MTP v{0} Turbo active ({1}, {2} MiB chunks / 4 MiB DMA) \u2014 uploading {3} ({4:0.00} GB)...",
                         turbo.Version, turbo.IsUsb3 ? "USB 3.0 SuperSpeed" : "USB 2.0 High-Speed",
                         turbo.IsUsb3 ? 64 : 8, name, fi.Length / 1073741824.0));
                     Console.Out.Flush();
                     prog.Report(name, true);
                 }
-                byte[] ioA = new byte[4 * 1024 * 1024];
-                byte[] ioB = new byte[4 * 1024 * 1024];
-                turbo.UploadFile(remoteFile, localFile, ioA, ioB, prog, name);
+                if (!string.IsNullOrEmpty(baseRel)) turbo.Mkdir("/" + baseRel);
+                using (var io = new PinnedIoBuffers(4 * 1024 * 1024)) {
+                    turbo.UploadFile(remoteFile, localFile, io, prog, name);
+                }
                 if (prog.Enabled) prog.Report(name, true);
                 return;
             }
@@ -1369,11 +1473,13 @@ public static class MtpWpdPush {
         IPortableDevice dev = null;
         IPortableDeviceContent content = null;
         IPortableDeviceProperties props = null;
+        IPortableDeviceKeyCollection childKeys = null;
         try {
             string storageId = OpenStorage(shellStoragePath, out dev, out content, out props);
-            var childCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            childKeys = BuildChildKeys();
+            var childCache = new Dictionary<string, Dictionary<string, ChildEntry>>(StringComparer.OrdinalIgnoreCase);
             var dirIdCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string targetDirId = EnsureFolderPath(content, props, storageId, relPath, childCache, dirIdCache);
+            string targetDirId = EnsureFolderPath(content, props, childKeys, storageId, relPath, childCache, dirIdCache);
             var prog = new ProgressState {
                 TotalBytes = fi.Length,
                 DoneBytes = 0,
@@ -1385,9 +1491,10 @@ public static class MtpWpdPush {
                 Console.Out.Flush();
                 prog.Report(name, true);
             }
-            UploadOneFile(content, props, targetDirId, localFile, name, childCache, prog, name);
+            UploadOneFile(content, props, childKeys, targetDirId, localFile, name, childCache, prog, name);
             if (prog.Enabled) prog.Report(name, true);
         } finally {
+            SafeRelease(childKeys);
             SafeRelease(props);
             SafeRelease(content);
             SafeRelease(dev);
@@ -1413,6 +1520,12 @@ public static class MtpWpdPush {
             string rel = d.Substring(rootFull.Length).TrimStart('\\', '/').Replace('\\', '/');
             if (!string.IsNullOrEmpty(rel)) dirs.Add(rel);
         }
+        dirs.Sort((a, b) => {
+            int da = CountChar(a, '/');
+            int db = CountChar(b, '/');
+            if (da != db) return da.CompareTo(db);
+            return StringComparer.OrdinalIgnoreCase.Compare(a, b);
+        });
         foreach (string f in Directory.GetFiles(rootFull, "*", SearchOption.AllDirectories)) {
             FileInfo fi = new FileInfo(f);
             string rel = f.Substring(rootFull.Length).TrimStart('\\', '/').Replace('\\', '/');
@@ -1463,20 +1576,20 @@ public static class MtpWpdPush {
                 };
                 if (prog.Enabled) prog.Report("", true);
 
-                byte[] ioA = new byte[4 * 1024 * 1024];
-                byte[] ioB = new byte[4 * 1024 * 1024];
-                for (int i = 0; i < files.Count; i++) {
-                    var item = files[i];
-                    string remoteFile = string.IsNullOrEmpty(baseRel)
-                        ? ("/" + item.RelDisplay)
-                        : ("/" + baseRel + "/" + item.RelDisplay);
-                    if (item.Size >= (32L * 1024 * 1024)) {
-                        Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "      [MTP] Uploading {0} ({1:0.00} GB)...", item.RelDisplay, item.Size / 1073741824.0));
-                        Console.Out.Flush();
-                    }
-                    turbo.UploadFile(remoteFile, item.FullPath, ioA, ioB, prog, item.RelDisplay);
-                    if (prog.Enabled && (i == files.Count - 1 || item.Size >= (32L * 1024 * 1024))) {
-                        prog.Report(item.RelDisplay, true);
+                using (var io = new PinnedIoBuffers(4 * 1024 * 1024)) {
+                    for (int i = 0; i < files.Count; i++) {
+                        var item = files[i];
+                        string remoteFile = string.IsNullOrEmpty(baseRel)
+                            ? ("/" + item.RelDisplay)
+                            : ("/" + baseRel + "/" + item.RelDisplay);
+                        if (item.Size >= (32L * 1024 * 1024)) {
+                            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "      [MTP] Uploading {0} ({1:0.00} GB)...", item.RelDisplay, item.Size / 1073741824.0));
+                            Console.Out.Flush();
+                        }
+                        turbo.UploadFile(remoteFile, item.FullPath, io, prog, item.RelDisplay);
+                        if (prog.Enabled && (i == files.Count - 1 || item.Size >= (32L * 1024 * 1024))) {
+                            prog.Report(item.RelDisplay, true);
+                        }
                     }
                 }
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "      [MTP] Uploaded {0} file(s) ({1:0.00} GB) to /{2} via Kai-MTP Turbo", files.Count, totalBytes / 1073741824.0, baseRel));
@@ -1488,15 +1601,17 @@ public static class MtpWpdPush {
         IPortableDevice dev = null;
         IPortableDeviceContent content = null;
         IPortableDeviceProperties props = null;
+        IPortableDeviceKeyCollection childKeys = null;
         try {
             string storageId = OpenStorage(shellStoragePath, out dev, out content, out props);
-            var childCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            childKeys = BuildChildKeys();
+            var childCache = new Dictionary<string, Dictionary<string, ChildEntry>>(StringComparer.OrdinalIgnoreCase);
             var dirIdCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string baseDirId = EnsureFolderPath(content, props, storageId, baseRel, childCache, dirIdCache);
+            string baseDirId = EnsureFolderPath(content, props, childKeys, storageId, baseRel, childCache, dirIdCache);
 
             foreach (string d in dirs) {
                 string fullRel = string.IsNullOrEmpty(baseRel) ? d : (baseRel + "/" + d);
-                EnsureFolderPath(content, props, storageId, fullRel, childCache, dirIdCache);
+                EnsureFolderPath(content, props, childKeys, storageId, fullRel, childCache, dirIdCache);
             }
 
             var prog = new ProgressState {
@@ -1514,12 +1629,12 @@ public static class MtpWpdPush {
                     : (string.IsNullOrEmpty(baseRel) ? item.RelDir : (baseRel + "/" + item.RelDir));
                 string parentId = string.IsNullOrEmpty(item.RelDir)
                     ? baseDirId
-                    : EnsureFolderPath(content, props, storageId, fullRelDir, childCache, dirIdCache);
+                    : EnsureFolderPath(content, props, childKeys, storageId, fullRelDir, childCache, dirIdCache);
                 if (item.Size >= (32L * 1024 * 1024)) {
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "      [MTP] Uploading {0} ({1:0.00} GB)...", item.RelDisplay, item.Size / 1073741824.0));
                     Console.Out.Flush();
                 }
-                UploadOneFile(content, props, parentId, item.FullPath, null, childCache, prog, item.RelDisplay);
+                UploadOneFile(content, props, childKeys, parentId, item.FullPath, null, childCache, prog, item.RelDisplay);
                 if (prog.Enabled && (i == files.Count - 1 || item.Size >= (32L * 1024 * 1024))) {
                     prog.Report(item.RelDisplay, true);
                 }
@@ -1527,6 +1642,7 @@ public static class MtpWpdPush {
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "      [MTP] Uploaded {0} file(s) ({1:0.00} GB) to /{2}", files.Count, totalBytes / 1073741824.0, baseRel));
             Console.Out.Flush();
         } finally {
+            SafeRelease(childKeys);
             SafeRelease(props);
             SafeRelease(content);
             SafeRelease(dev);
@@ -1534,7 +1650,44 @@ public static class MtpWpdPush {
     }
 }
 '@
-  Add-Type -TypeDefinition $csCode -Language CSharp
+  if (-not ([System.Management.Automation.PSTypeName]'MtpWpdPush').Type) {
+    $loaded = $false
+    try {
+      $sha = [System.Security.Cryptography.SHA256]::Create()
+      try {
+        $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($csCode))
+      } finally {
+        $sha.Dispose()
+      }
+      $hash12 = ([System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant()).Substring(0, 12)
+      $userHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+      $cacheDir = Join-Path $userHome '.kaivesper-prep'
+      $dllPath = Join-Path $cacheDir ("mtp-wpd-" + $hash12 + ".dll")
+      if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+        New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+        $tmpDll = Join-Path $cacheDir ("mtp-wpd-" + $hash12 + "." + $PID + ".tmp.dll")
+        try {
+          Add-Type -TypeDefinition $csCode -Language CSharp -OutputAssembly $tmpDll
+          if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+            Move-Item -LiteralPath $tmpDll -Destination $dllPath -Force
+          }
+        } finally {
+          if (Test-Path -LiteralPath $tmpDll) {
+            Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue
+          }
+        }
+      }
+      if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+        Add-Type -Path $dllPath
+        $loaded = ($null -ne ([System.Management.Automation.PSTypeName]'MtpWpdPush').Type)
+      }
+    } catch {
+      $loaded = $false
+    }
+    if (-not $loaded) {
+      Add-Type -TypeDefinition $csCode -Language CSharp
+    }
+  }
   if ($Action -eq 'push') {
     try {
       [MtpWpdPush]::Upload($StoragePath, $RelPath, $SrcFile, $DestName, $ProgressLabel)

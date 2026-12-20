@@ -29,9 +29,23 @@ function nupEnv() {
     ...process.env,
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
+    PYTHONDONTWRITEBYTECODE: '1',
     KV_PREP_PROGRESS: '1',
     PYTHONPATH: LIB_DIR + (process.env.PYTHONPATH ? path.delimiter + process.env.PYTHONPATH : '')
   };
+}
+
+function validateGameName(gameName) {
+  if (!gameName) fail('Enter a profile folder name.');
+  if (!/^[A-Za-z0-9._-]+$/.test(gameName) || gameName === '.' || gameName === '..' || gameName.includes('..')) {
+    fail('Profile name may only contain letters, digits, dots, hyphens, and underscores (no ".." or ".").');
+  }
+}
+
+function validateSdDriveLetter(sdDrive) {
+  const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+  if (letter === 'C') fail('Refusing to target system drive C:. Select your MicroSD drive letter.');
+  return letter;
 }
 
 function resolveWindowsNup() {
@@ -46,18 +60,44 @@ function resolveWindowsNup() {
   return {pyBin: 'py', pyArgs: ['-3'], fromVenv: false};
 }
 
+const MAX_LZ4_OUTPUT = 256 * 1024 * 1024;
+
 function decompressLz4Block(src, expectedSize) {
+  if (!Number.isInteger(expectedSize) || expectedSize < 0 || expectedSize > MAX_LZ4_OUTPUT) {
+    fail(`Invalid LZ4 expected output size: ${expectedSize}`);
+  }
   const out = Buffer.alloc(expectedSize);
   let i = 0, o = 0, n = src.length;
   while (i < n) {
     const tok = src[i++];
     let ll = tok >> 4;
-    if (ll === 15) { let b = 255; while (b === 255) { b = src[i++]; ll += b; } }
+    if (ll === 15) {
+      let b = 255;
+      while (b === 255) {
+        if (i >= n) fail('Truncated LZ4 literal length');
+        b = src[i++];
+        ll += b;
+        if (o + ll > expectedSize) fail('LZ4 output overflow (literal length)');
+      }
+    }
+    if (i + ll > n) fail('Truncated LZ4 literal data');
+    if (o + ll > expectedSize) fail('LZ4 output overflow (literals)');
     src.copy(out, o, i, i + ll); i += ll; o += ll;
     if (i >= n) break;
+    if (i + 2 > n) fail('Truncated LZ4 match offset');
     const off = src[i] | (src[i + 1] << 8); i += 2;
+    if (off === 0 || off > o) fail(`Invalid LZ4 match offset: ${off} (output pos ${o})`);
     let ml = (tok & 15) + 4;
-    if (ml === 19) { let b = 255; while (b === 255) { b = src[i++]; ml += b; } }
+    if (ml === 19) {
+      let b = 255;
+      while (b === 255) {
+        if (i >= n) fail('Truncated LZ4 match length');
+        b = src[i++];
+        ml += b;
+        if (o + ml > expectedSize) fail('LZ4 output overflow (match length)');
+      }
+    }
+    if (o + ml > expectedSize) fail('LZ4 output overflow (match)');
     for (let k = 0; k < ml; k++) { out[o] = out[o - off]; o++; }
   }
   return out.subarray(0, o);
@@ -310,7 +350,7 @@ function detectAutoSdkPatches(exefsDir, opts = {}) {
     if (matched) {
       oeHooksToPatch = [matched];
     } else if (hasSym('_ZN2nn2ro10LoadModule')) {
-      // Dynamic NRO-bootstrapping games (e.g. nxboot.nss) import nn::oe hooks from the loaded NRO
+      // Dynamic NRO-bootstrapping titles import nn::oe hooks from the loaded module
       // rather than exefs/main; patch the two universal nn::oe init hooks directly inside sdk.
       oeHooksToPatch = [
         '_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb',
@@ -411,14 +451,33 @@ function detectAutoSdkPatches(exefsDir, opts = {}) {
           if (insn === 0xd65f0fff) { retOff = off; pacAutInsn = 0xd50323ff; break; } // retab -> autibsp
           if (insn === 0xd65f0bff) { retOff = off; pacAutInsn = 0xd50323bf; break; } // retaa -> autiasp
           if (insn === 0xd65f03c0) { retOff = off; pacAutInsn = 0; break; }          // ret
+          // Idempotent detection when sdk was already pre-baked with FinishStartupLogo:
+          if ((insn === 0xd50323ff || insn === 0xd50323bf) && relStart + off + 8 <= textSeg.data.length) {
+            const expectedB = encodeArm64Branch(hookSym.vaddr + off + 4, finishSym.vaddr);
+            if (expectedB !== null && textSeg.data.readUInt32LE(relStart + off + 4) === expectedB) {
+              retOff = off;
+              pacAutInsn = insn;
+              break;
+            }
+          } else {
+            const expectedB = encodeArm64Branch(hookSym.vaddr + off, finishSym.vaddr);
+            if (expectedB !== null && insn === expectedB) {
+              retOff = off;
+              pacAutInsn = 0;
+              break;
+            }
+          }
         }
         if (retOff >= 0) {
           const retVa = hookSym.vaddr + retOff;
           let hasPacRoom = retOff + 8 <= fnLen;
           if (!hasPacRoom && pacAutInsn && relStart + retOff + 8 <= textSeg.data.length) {
             const nextInsn = textSeg.data.readUInt32LE(relStart + retOff + 4);
-            // Allow spilling into inter-function alignment padding (nop / zero / udf)
-            if (nextInsn === 0x00000000 || nextInsn === 0xd503201f) hasPacRoom = true;
+            const expectedB = encodeArm64Branch(retVa + 4, finishSym.vaddr);
+            // Allow spilling into inter-function alignment padding (nop / zero) or already-patched branch
+            if (nextInsn === 0x00000000 || nextInsn === 0xd503201f || (expectedB !== null && nextInsn === expectedB)) {
+              hasPacRoom = true;
+            }
           }
           if (pacAutInsn && hasPacRoom) {
             const bInsn = encodeArm64Branch(retVa + 4, finishSym.vaddr);
@@ -446,10 +505,6 @@ function detectAutoSdkPatches(exefsDir, opts = {}) {
 
   if (!records.length) return null;
   return {buildId: sdkInfo.buildId, applied, bytes: buildIps32(records)};
-}
-
-function detectTempStoragePatch(exefsDir) {
-  return detectAutoSdkPatches(exefsDir);
 }
 
 /* Pre-bakes an IPS32 patch directly into an uncompressed NSO0 file on disk (flags &= ~0xBF).
@@ -553,8 +608,9 @@ function copyFileStream(src, dst, label = null, enableProgress = true) {
   const totalBytes = fs.statSync(src).size;
   const trackProg = enableProgress && totalBytes >= 32 * 1024 * 1024;
   const rfd = fs.openSync(src, 'r');
-  const wfd = fs.openSync(dst, 'w');
+  let wfd = -1;
   try {
+    wfd = fs.openSync(dst, 'w');
     const buf = Buffer.alloc(4 * 1024 * 1024);
     let n;
     let copied = 0;
@@ -583,8 +639,8 @@ function copyFileStream(src, dst, label = null, enableProgress = true) {
       }
     }
   } finally {
-    fs.closeSync(rfd);
-    fs.closeSync(wfd);
+    try { fs.closeSync(rfd); } catch {}
+    if (wfd >= 0) { try { fs.closeSync(wfd); } catch {} }
   }
 }
 
@@ -656,6 +712,25 @@ function copyDirRecursive(srcDir, dstDir) {
   }
 }
 
+function exportMetaBinFromNpdm(npdmPath, dstMetaPath) {
+  if (!fs.existsSync(npdmPath)) return false;
+  let fd = -1;
+  try {
+    fd = fs.openSync(npdmPath, 'r');
+    const meta = Buffer.alloc(128);
+    const n = fs.readSync(fd, meta, 0, 128, 0);
+    if (n === 128 && meta.toString('ascii', 0, 4) === 'META') {
+      fs.writeFileSync(dstMetaPath, meta);
+      return true;
+    }
+  } catch {
+    return false;
+  } finally {
+    if (fd >= 0) { try { fs.closeSync(fd); } catch {} }
+  }
+  return false;
+}
+
 /* Copies all valid NSO0 executables from srcExefsDir into dstExefsDir,
  * intentionally skipping main.npdm so the Host chosen inside KaiVesper on Switch 2 keeps its signed policy. */
 function copyCleanExefsDir(srcExefsDir, dstExefsDir) {
@@ -694,15 +769,7 @@ function copyCleanExefsDir(srcExefsDir, dstExefsDir) {
   const srcMeta = path.join(srcExefsDir, 'meta.bin');
   const dstMeta = path.join(dstExefsDir, 'meta.bin');
   if (fs.existsSync(srcNpdm)) {
-    try {
-      const fd = fs.openSync(srcNpdm, 'r');
-      const meta = Buffer.alloc(128);
-      const n = fs.readSync(fd, meta, 0, 128, 0);
-      fs.closeSync(fd);
-      if (n === 128 && meta.toString('ascii', 0, 4) === 'META') {
-        fs.writeFileSync(dstMeta, meta);
-      }
-    } catch {}
+    exportMetaBinFromNpdm(srcNpdm, dstMeta);
   } else if (fs.existsSync(srcMeta)) {
     try {
       const mb = fs.readFileSync(srcMeta);
@@ -1055,21 +1122,27 @@ function parseNupPackages(nupFile) {
 function extractBaseOnlyRomfs(nupFile, baseIdx, updateIdx, destDir) {
   const {pyBin, pyArgs} = resolveWindowsNup();
   const py = `
-import sys, pathlib
+import os, sys, pathlib
 from nup import format as F
 from nup.read import NupReader
-from nup.access import iter_children
+from nup.access import iter_children, safe_node_name
 nup_file, base_idx, upd_idx, dest = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), pathlib.Path(sys.argv[4])
-dest.mkdir(parents=True, exist_ok=True)
-def walk_romfs(r, dir_idx, prefix=""):
+dest_abs = os.path.abspath(str(dest))
+os.makedirs(dest_abs, exist_ok=True)
+def walk_romfs(r, dir_idx, prefix="", visited=None):
     out = {}
     if dir_idx == 0xFFFFFFFF:
         return out
+    if visited is None:
+        visited = set()
+    if dir_idx in visited:
+        raise F.NupError(f"cyclic directory reference in NUP TOC: dir {dir_idx}")
+    visited.add(dir_idx)
     for node in iter_children(r, dir_idx):
-        name = node.name.decode("utf-8")
+        name = safe_node_name(node.name)
         rel = f"{prefix}/{name}" if prefix else name
         if node.is_dir:
-            out.update(walk_romfs(r, node.index, rel))
+            out.update(walk_romfs(r, node.index, rel, visited))
         else:
             out[rel] = node.index
     return out
@@ -1080,7 +1153,10 @@ with NupReader(nup_file) as r:
     print(f'Base-only files to merge: {len(base_only)}', flush=True)
     dctx = None
     for rel, fi in base_only:
-        out = dest / rel
+        out_abs = os.path.abspath(os.path.join(dest_abs, rel))
+        if os.path.commonpath([dest_abs, out_abs]) != dest_abs or out_abs == dest_abs:
+            raise F.NupError(f'NUP entry escapes destination directory: {rel!r}')
+        out = pathlib.Path(out_abs)
         out.parent.mkdir(parents=True, exist_ok=True)
         _, size, _, eoff, esz, codec = r.files[fi]
         with out.open('wb') as f:
@@ -1119,7 +1195,7 @@ function resolveDestination({gameName, genFolder, outDir, sdDrive}) {
     return path.join(path.resolve(outDir.trim()), gameName);
   }
   if (sdDrive && /^[A-Za-z]/.test(sdDrive.trim())) {
-    const letter = sdDrive.trim()[0].toUpperCase();
+    const letter = validateSdDriveLetter(sdDrive);
     return path.join(`${letter}:\\`, 'ns2jb-modloader', genFolder, gameName);
   }
   return path.join(DEFAULT_OUT_BASE, genFolder, gameName);
@@ -1135,7 +1211,8 @@ async function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, mtp
   const mtpStorage = String(mtpPath || '').trim();
   const isMtp = Boolean(mtpStorage && !outDir);
   if (!nupPath || !gameName) fail('Specify both a .nup file and a profile name.');
-  if (!/^[A-Za-z0-9._-]+$/.test(gameName)) fail('Profile name may only contain letters, digits, dots, hyphens, and underscores.');
+  validateGameName(gameName);
+  if (!isMtp && !outDir && sdDrive) validateSdDriveLetter(sdDrive);
   const nupFile = path.resolve(nupPath);
   if (!fs.existsSync(nupFile)) fail('NUP file not found: ' + nupFile);
 
@@ -1177,7 +1254,7 @@ async function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, mtp
     // 1) Extract ExeFS
     const exefsTmp = path.join(tmpDir, 'exefs-extract');
     console.log(`\n[1/${totalSteps}] Extracting ExeFS from package [${codePkg.index}] ${codePkg.kind}...`);
-    execFileSync(pyBin, [...pyArgs, '-m', 'nup.cli', 'extract', '--package', String(codePkg.index), '--subtree', 'exefs', nupFile, exefsTmp], {
+    execFileSync(pyBin, [...pyArgs, '-m', 'nup.cli', 'extract', '--package-index', String(codePkg.index), '--subtree', 'exefs', nupFile, exefsTmp], {
       stdio: 'inherit', windowsHide: true, env: nupEnv()
     });
     const exefsSrc = fs.existsSync(path.join(exefsTmp, 'main')) ? exefsTmp : path.join(exefsTmp, 'exefs');
@@ -1226,7 +1303,7 @@ async function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, mtp
     const mainRomfsTmp = path.join(tmpDir, 'romfs-main');
     const baseOnlyTmp = path.join(tmpDir, 'romfs-base-only');
     fs.mkdirSync(baseOnlyTmp, {recursive: true});
-    execFileSync(pyBin, [...pyArgs, '-m', 'nup.cli', 'extract', '--package', String(codePkg.index), '--subtree', 'romfs', nupFile, mainRomfsTmp], {
+    execFileSync(pyBin, [...pyArgs, '-m', 'nup.cli', 'extract', '--package-index', String(codePkg.index), '--subtree', 'romfs', nupFile, mainRomfsTmp], {
       stdio: 'inherit', windowsHide: true, env: nupEnv()
     });
     const mainRomfsDir = fs.existsSync(path.join(mainRomfsTmp, 'romfs')) ? path.join(mainRomfsTmp, 'romfs') : mainRomfsTmp;
@@ -1239,7 +1316,10 @@ async function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, mtp
     }
     const romfsOut = path.join(finalOut, 'romfs.bin');
     const buildImgPath = splitFat32 ? path.join(tmpDir, 'romfs_full.bin') : romfsOut;
-    execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--allow-overlap', '--update', mainRomfsDir, '--base-only', baseOnlyTmp, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true});
+    execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--allow-overlap', '--update', mainRomfsDir, '--base-only', baseOnlyTmp, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true, env: nupEnv()});
+    // Free extracted loose RomFS trees immediately to halve peak temp disk usage
+    try { fs.rmSync(mainRomfsTmp, {recursive: true, force: true}); } catch {}
+    try { fs.rmSync(baseOnlyTmp, {recursive: true, force: true}); } catch {}
 
     // Extract any AOC / Switch 2 Edition Upgrade Pack RomFS images as aoc_<idx>.romfs.bin!
     let aocBuilt = 0;
@@ -1253,17 +1333,19 @@ async function prepareNup({nupPath, gameName, outDir = null, sdDrive = null, mtp
         const aocTmp = path.join(tmpDir, 'aoc-' + aocTag);
         console.log(`      Extracting AOC/Upgrade Pack [${ap.index}] (${ap.titleId}, idx=${aocIdx}) -> aoc_${aocTag}.romfs.bin...`);
         try {
-          execFileSync(pyBin, [...pyArgs, '-m', 'nup.cli', 'extract', '--package', String(ap.index), '--subtree', 'romfs', nupFile, aocTmp], {
+          execFileSync(pyBin, [...pyArgs, '-m', 'nup.cli', 'extract', '--package-index', String(ap.index), '--subtree', 'romfs', nupFile, aocTmp], {
             stdio: 'inherit', windowsHide: true, env: nupEnv()
           });
           const aocRomDir = fs.existsSync(path.join(aocTmp, 'romfs')) ? path.join(aocTmp, 'romfs') : aocTmp;
           if (fs.existsSync(aocRomDir) && fs.readdirSync(aocRomDir).length > 0) {
             const aocOut = path.join(finalOut, `aoc_${aocTag}.romfs.bin`);
-            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--label', `Packing aoc_${aocTag}.romfs.bin`, '--update', aocRomDir, '--base-only', emptyAocBase, '--image', aocOut, 'build'], {stdio: 'inherit', windowsHide: true});
+            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--label', `Packing aoc_${aocTag}.romfs.bin`, '--update', aocRomDir, '--base-only', emptyAocBase, '--image', aocOut, 'build'], {stdio: 'inherit', windowsHide: true, env: nupEnv()});
             aocBuilt++;
           }
         } catch (e) {
           console.log(`      [WARN] Skipped AOC [${ap.index}]: ${e.message}`);
+        } finally {
+          try { fs.rmSync(aocTmp, {recursive: true, force: true}); } catch {}
         }
       }
       if (aocBuilt > 0) writeVesperInfo(finalOut, {aoc_count: aocBuilt});
@@ -1441,8 +1523,8 @@ async function prepareSw1({exefsPath = null, romfsPath = null, baseRomfsPath = n
   const mtpRelRoot = `ns2jb-modloader/${genFolder}/${gameName}`;
   const totalSteps = isMtp ? 3 : 2;
 
-  if (!gameName) fail('Enter a profile folder name.');
-  if (!/^[A-Za-z0-9._-]+$/.test(gameName)) fail('Profile name may only contain letters, digits, dots, hyphens, and underscores.');
+  validateGameName(gameName);
+  if (!isMtp && !outDir && sdDrive) validateSdDriveLetter(sdDrive);
   if (!exefsPath && !romfsPath) fail('Select at least an exefs/ folder or a romfs/ folder (or romfs.bin).');
 
   // Auto-discover sibling baseRomfsPath / dlcDir if user dropped a parent S2E or base/updates folder!
@@ -1460,11 +1542,13 @@ async function prepareSw1({exefsPath = null, romfsPath = null, baseRomfsPath = n
 
   const tmpBase = path.join(os.homedir(), '.kaivesper-prep', 'tmp');
   fs.mkdirSync(tmpBase, {recursive: true});
-  const emptyBase = fs.mkdtempSync(path.join(tmpBase, 'raw-empty-'));
+  const tmpDir = fs.mkdtempSync(path.join(tmpBase, 'raw-prep-'));
+  const emptyBase = path.join(tmpDir, 'empty');
+  fs.mkdirSync(emptyBase, {recursive: true});
 
-  const finalOut = isMtp ? path.join(emptyBase, 'mtp-stage') : resolveDestination({gameName, genFolder, outDir, sdDrive});
+  const finalOut = isMtp ? path.join(tmpDir, 'mtp-stage') : resolveDestination({gameName, genFolder, outDir, sdDrive});
   if (!isMtp && fs.existsSync(finalOut)) {
-    try { fs.rmSync(emptyBase, {recursive: true, force: true}); } catch {}
+    try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch {}
     fail('Destination folder already exists: ' + finalOut);
   }
 
@@ -1571,9 +1655,9 @@ async function prepareSw1({exefsPath = null, romfsPath = null, baseRomfsPath = n
           const baseArg = (baseRomfsPath && fs.existsSync(path.resolve(baseRomfsPath))) ? path.resolve(baseRomfsPath) : emptyBase;
           console.log(`\n[2/${totalSteps}] Packing loose romfs/${baseArg !== emptyBase ? ' (+ Base RomFS merge)' : ''} into romfs.bin on PC...`);
           const romfsOut = path.join(finalOut, 'romfs.bin');
-          const buildImgPath = splitFat32 ? path.join(emptyBase, 'romfs_full.bin') : romfsOut;
+          const buildImgPath = splitFat32 ? path.join(tmpDir, 'romfs_full.bin') : romfsOut;
           try {
-            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--allow-overlap', '--update', resolvedRom, '--base-only', baseArg, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true});
+            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--allow-overlap', '--update', resolvedRom, '--base-only', baseArg, '--image', buildImgPath, 'build'], {stdio: 'inherit', windowsHide: true, env: nupEnv()});
           } catch (err) {
             if (err && err.code === 'ENOENT') {
               fail('Python 3.9+ is required to pack romfs/ on PC (install Python from python.org, or uncheck "Pack romfs/ on PC" to let KaiVesper pack it on Switch 2).');
@@ -1669,7 +1753,7 @@ async function prepareSw1({exefsPath = null, romfsPath = null, baseRomfsPath = n
             aocBuilt++;
           } else {
             console.log(`      Packing AOC/Upgrade Pack "${job.name}" -> aoc_${tag}.romfs.bin...`);
-            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--label', `Packing aoc_${tag}.romfs.bin`, '--update', job.src, '--base-only', emptyBase, '--image', dstAoc, 'build'], {stdio: 'inherit', windowsHide: true});
+            execFileSync(pyBin, [...pyArgs, MERGE_ROMFS, '--exact-update', '--label', `Packing aoc_${tag}.romfs.bin`, '--update', job.src, '--base-only', emptyBase, '--image', dstAoc, 'build'], {stdio: 'inherit', windowsHide: true, env: nupEnv()});
             aocBuilt++;
           }
         } catch (e) {
@@ -1705,22 +1789,23 @@ async function prepareSw1({exefsPath = null, romfsPath = null, baseRomfsPath = n
     }
     throw err;
   } finally {
-    try { fs.rmSync(emptyBase, {recursive: true, force: true}); } catch {}
+    try { fs.rmSync(tmpDir, {recursive: true, force: true}); } catch {}
   }
 }
 
-/* Mode 3: Scan existing games on MicroSD (/ns2jb-modloader/sw1, /sw2, /contents/.../games)
+/* Mode 3: Scan existing games on MicroSD (/ns2jb-modloader/sw1, /sw2, /s2e, /contents/.../games)
  * OR in any local PC folder (e.g. copied over OunceMTP: exefs/, single game profile, sw2/, or ns2jb-modloader/)
  * and apply universal compatibility patches (FinishStartupLogo, MountTemporaryStorage->RamDisk, meta.bin)
  * in-place without re-extracting or re-copying romfs.bin! */
 function collectModloaderTargets(modloaderRoot, targets) {
-  for (const gen of ['sw2', 'sw1']) {
-    const dir = path.join(modloaderRoot, gen);
+  for (const folder of ['sw2', 's2e', 'sw1']) {
+    const dir = path.join(modloaderRoot, folder);
     if (!fs.existsSync(dir)) continue;
+    const gen = folder === 'sw1' ? 'sw1' : 'sw2';
     for (const ent of fs.readdirSync(dir, {withFileTypes: true})) {
       if (ent.isDirectory() && !ent.name.startsWith('.')) {
         const profileDir = path.join(dir, ent.name);
-        targets.push({label: `${gen}/${ent.name}`, dir: profileDir, exefsDir: path.join(profileDir, 'exefs'), gen});
+        targets.push({label: `${folder}/${ent.name}`, dir: profileDir, exefsDir: path.join(profileDir, 'exefs'), gen});
       }
     }
   }
@@ -1811,26 +1896,15 @@ function patchExistingMtpGames({mtpPath}) {
         let wroteMeta = false;
         let metaDesc = '';
         if (fs.existsSync(npdmPath)) {
-          try {
-            const fd = fs.openSync(npdmPath, 'r');
-            const meta = Buffer.alloc(128);
-            const n = fs.readSync(fd, meta, 0, 128, 0);
-            fs.closeSync(fd);
-            if (n === 128 && meta.toString('ascii', 0, 4) === 'META') {
-              fs.writeFileSync(metaPath, meta);
-              wroteMeta = true;
-              metaDesc = 'exported from main.npdm';
-            }
-          } catch {}
-        } else if (item.gen === 'sw2') {
-          const meta = Buffer.alloc(128);
-          meta.write('META', 0, 'ascii');
-          meta[0x0c] = 0x51; // Is64Bit | OptimizeMemoryAllocation | EnableAliasRegionExtraSize
-          meta.writeUInt32LE(0x3000000, 0x14);
-          meta.writeUInt32LE(0x200000, 0x1c);
-          fs.writeFileSync(metaPath, meta);
-          wroteMeta = true;
-          metaDesc = '48 MB SystemResourceSize / 2 MB Stack / AliasExtra';
+          if (exportMetaBinFromNpdm(npdmPath, metaPath)) {
+            wroteMeta = true;
+            metaDesc = 'exported from main.npdm';
+          }
+        } else if (item.gen === 'sw2' || item.gen === 's2e') {
+          if (writeSyntheticSw2MetaBin(exefsDir)) {
+            wroteMeta = true;
+            metaDesc = '48 MB SystemResourceSize / 2 MB Stack / AliasExtra';
+          }
         }
         if (wroteMeta) {
           pushMtpFile(storagePath, `${exefsRel}/exefs`, metaPath);
@@ -1899,6 +1973,7 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
       collectModloaderTargets(nestedModloader, targets);
     } else if (
       fs.existsSync(path.join(resolved, 'sw2')) ||
+      fs.existsSync(path.join(resolved, 's2e')) ||
       fs.existsSync(path.join(resolved, 'sw1')) ||
       fs.existsSync(path.join(resolved, 'contents'))
     ) {
@@ -1942,7 +2017,7 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
       }
     }
   } else {
-    const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+    const letter = validateSdDriveLetter(sdDrive);
     if (!letter) fail('Select a MicroSD drive letter first.');
     baseRoot = `${letter}:\\ns2jb-modloader`;
     if (!fs.existsSync(baseRoot)) fail(`Folder not found on MicroSD: ${baseRoot}`);
@@ -2035,26 +2110,15 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
     if (!fs.existsSync(metaPath)) {
       const npdmPath = path.join(exefsDir, 'main.npdm');
       if (fs.existsSync(npdmPath)) {
-        try {
-          const fd = fs.openSync(npdmPath, 'r');
-          const meta = Buffer.alloc(128);
-          const n = fs.readSync(fd, meta, 0, 128, 0);
-          fs.closeSync(fd);
-          if (n === 128 && meta.toString('ascii', 0, 4) === 'META') {
-            fs.writeFileSync(metaPath, meta);
-            console.log(`[META]    ${item.label}: exported exefs/meta.bin from main.npdm`);
-            changed = true;
-          }
-        } catch {}
+        if (exportMetaBinFromNpdm(npdmPath, metaPath)) {
+          console.log(`[META]    ${item.label}: exported exefs/meta.bin from main.npdm`);
+          changed = true;
+        }
       } else if (item.gen === 'sw2') {
-        const meta = Buffer.alloc(128);
-        meta.write('META', 0, 'ascii');
-        meta[0x0c] = 0x51; // Is64Bit | OptimizeMemoryAllocation | EnableAliasRegionExtraSize
-        meta.writeUInt32LE(0x3000000, 0x14); // 48 MB SystemResourceSize floor
-        meta.writeUInt32LE(0x200000, 0x1c);  // 2 MB MainThreadStackSize floor
-        fs.writeFileSync(metaPath, meta);
-        console.log(`[META]    ${item.label}: created exefs/meta.bin (48 MB SystemResourceSize / 2 MB Stack / AliasExtra)`);
-        changed = true;
+        if (writeSyntheticSw2MetaBin(exefsDir)) {
+          console.log(`[META]    ${item.label}: created exefs/meta.bin (48 MB SystemResourceSize / 2 MB Stack / AliasExtra)`);
+          changed = true;
+        }
       }
     }
 
@@ -2092,7 +2156,7 @@ function patchExistingSdGames({sdDrive = null, targetDir = null, mtpPath = null}
 
 async function updateKaivesperNro({sdDrive = null, mtpPath = null, localFile = null}) {
   const hasMtp = Boolean(mtpPath && String(mtpPath).trim());
-  const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+  const letter = hasMtp ? '' : validateSdDriveLetter(sdDrive);
   if (!hasMtp && !letter) fail('Select a MicroSD drive or connected Switch 2 (MTP) first.');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kvp-nro-'));
@@ -2200,7 +2264,7 @@ function countDirStats(dir) {
 
 function backupVesperSaves({sdDrive = null, mtpPath = null, outDir = null}) {
   const hasMtp = Boolean(mtpPath && String(mtpPath).trim());
-  const letter = String(sdDrive || '').replace(/[^A-Za-z]/g, '').toUpperCase();
+  const letter = hasMtp ? '' : validateSdDriveLetter(sdDrive);
   if (!hasMtp && !letter) fail('Select a MicroSD drive or connected Switch 2 (MTP) first.');
 
   const now = new Date();
@@ -2211,19 +2275,34 @@ function backupVesperSaves({sdDrive = null, mtpPath = null, outDir = null}) {
   const destDir = path.join(baseOut, `vesper-saves-${stamp}`);
 
   if (hasMtp) {
-    console.log('Backing up KaiVesper saves (/vesper/sd_saves + /vesper/saves) from Switch 2 over MTP...');
+    console.log('Backing up KaiVesper saves (/vesper/sd_saves, /vesper/saves, hosts.cfg, options.cfg) from Switch 2 over MTP...');
     fs.mkdirSync(destDir, {recursive: true});
-    const sdOut = path.join(destDir, 'sd_saves');
-    const lgOut = path.join(destDir, 'saves');
-    fs.mkdirSync(sdOut, {recursive: true});
-    fs.mkdirSync(lgOut, {recursive: true});
-    const resSd = pullMtpTree(String(mtpPath).trim(), 'vesper/sd_saves', sdOut);
-    const resLg = pullMtpTree(String(mtpPath).trim(), 'vesper/saves', lgOut);
-    if (resSd === 'MISSING') { try { fs.rmSync(sdOut, {recursive: true, force: true}); } catch {} }
-    if (resLg === 'MISSING') { try { fs.rmSync(lgOut, {recursive: true, force: true}); } catch {} }
-    if (resSd === 'MISSING' && resLg === 'MISSING') {
-      try { fs.rmSync(destDir, {recursive: true, force: true}); } catch {}
-      fail('No /vesper/sd_saves/ or /vesper/saves/ folder found on Switch 2 yet.');
+    const tmpVesper = path.join(destDir, '.mtp-vesper-tmp');
+    fs.mkdirSync(tmpVesper, {recursive: true});
+    try {
+      const resVesper = pullMtpTree(String(mtpPath).trim(), 'vesper', tmpVesper);
+      if (resVesper === 'MISSING') {
+        try { fs.rmSync(destDir, {recursive: true, force: true}); } catch {}
+        fail('No /vesper/sd_saves/ or /vesper/saves/ folder found on Switch 2 yet.');
+      }
+      const srcSd = path.join(tmpVesper, 'sd_saves');
+      const srcLg = path.join(tmpVesper, 'saves');
+      const hasSd = fs.existsSync(srcSd) && fs.statSync(srcSd).isDirectory();
+      const hasLg = fs.existsSync(srcLg) && fs.statSync(srcLg).isDirectory();
+      if (!hasSd && !hasLg) {
+        try { fs.rmSync(destDir, {recursive: true, force: true}); } catch {}
+        fail('No /vesper/sd_saves/ or /vesper/saves/ folder found on Switch 2 yet.');
+      }
+      if (hasSd) fs.renameSync(srcSd, path.join(destDir, 'sd_saves'));
+      if (hasLg) fs.renameSync(srcLg, path.join(destDir, 'saves'));
+      for (const cfg of ['hosts.cfg', 'options.cfg']) {
+        const cfgPath = path.join(tmpVesper, cfg);
+        if (fs.existsSync(cfgPath) && fs.statSync(cfgPath).isFile()) {
+          fs.renameSync(cfgPath, path.join(destDir, cfg));
+        }
+      }
+    } finally {
+      try { fs.rmSync(tmpVesper, {recursive: true, force: true}); } catch {}
     }
   } else {
     const srcSd = `${letter}:\\vesper\\sd_saves`;

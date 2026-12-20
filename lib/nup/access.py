@@ -126,6 +126,23 @@ def resolve_path(r: NupReader, pkg: PackageInfo, relpath: str) -> NodeRef | None
     return cur
 
 
+def safe_node_name(raw_name: bytes) -> str:
+    """Validate a single NUP directory/file node name against path traversal."""
+    if b"\x00" in raw_name:
+        raise F.NupError(f"unsafe NUP entry name (null byte): {raw_name!r}")
+    name = raw_name.decode("utf-8", "surrogateescape")
+    if (
+        not name
+        or name in (".", "..")
+        or "/" in name
+        or "\\" in name
+        or ":" in name
+        or "\x00" in name
+    ):
+        raise F.NupError(f"unsafe NUP entry name: {name!r}")
+    return name
+
+
 def extract_tree(
     r: NupReader,
     dest: str,
@@ -135,14 +152,22 @@ def extract_tree(
 ) -> int:
     """Extract a directory subtree to dest (streaming for large files). Returns number of files written."""
     n = 0
-    os.makedirs(dest, exist_ok=True)
+    dest_abs = os.path.abspath(dest)
+    os.makedirs(dest_abs, exist_ok=True)
     dctx = None
-    stack = [(dir_index, dest)]
+    visited_dirs: set[int] = set()
+    stack = [(dir_index, dest_abs)]
     while stack:
         di, dpath = stack.pop()
+        if di in visited_dirs:
+            raise F.NupError(f"cyclic directory reference in NUP TOC: dir {di}")
+        visited_dirs.add(di)
         os.makedirs(dpath, exist_ok=True)
         for child in iter_children(r, di):
-            cpath = os.path.join(dpath, child.name.decode("utf-8", "surrogateescape"))
+            cname = safe_node_name(child.name)
+            cpath = os.path.abspath(os.path.join(dpath, cname))
+            if os.path.commonpath([dest_abs, cpath]) != dest_abs or cpath == dest_abs:
+                raise F.NupError(f"NUP entry escapes destination directory: {cname!r}")
             if child.is_dir:
                 stack.append((child.index, cpath))
             else:

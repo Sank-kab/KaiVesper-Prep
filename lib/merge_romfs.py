@@ -6,12 +6,13 @@ Requires Python 3.9+. Never modifies either input tree or an existing output.
 import argparse
 import hashlib
 import os
-import shutil
 import struct
 import time
 from pathlib import Path
 
 EMPTY = 0xFFFFFFFF
+SKIP_NAMES = frozenset((".listing", ".DS_Store", "Thumbs.db"))
+ZERO16 = bytes(16)
 
 
 def align(n, a):
@@ -36,40 +37,57 @@ def name_hash(parent_offset, name):
     return h
 
 
-def scan(root):
+def _scan(root):
     if not root.is_dir():
         raise ValueError(f"Input directory absent: {root}")
     dirs = {""}
     files = {}
-    for current, children, names in os.walk(root, followlinks=False):
-        rel_dir = Path(current).relative_to(root).as_posix()
-        if rel_dir == ".":
-            rel_dir = ""
-        for name in children:
-            p = Path(current) / name
-            if p.is_symlink():
-                raise ValueError(f"Symlink directory: {p}")
-            dirs.add(f"{rel_dir}/{name}".lstrip("/"))
-        for name in names:
-            if name in (".listing", ".DS_Store", "Thumbs.db"):
-                continue
-            p = Path(current) / name
-            if not p.is_file() or p.is_symlink():
-                raise ValueError(f"Unsupported file: {p}")
-            files[f"{rel_dir}/{name}".lstrip("/")] = p
+    sizes = {}
+    stack = [(os.fspath(root), "")]
+    while stack:
+        cur_path, rel_dir = stack.pop()
+        with os.scandir(cur_path) as it:
+            for entry in it:
+                name = entry.name
+                if entry.is_symlink():
+                    raise ValueError(f"Symlink entry: {entry.path}")
+                rel = f"{rel_dir}/{name}" if rel_dir else name
+                if entry.is_dir(follow_symlinks=False):
+                    dirs.add(rel)
+                    stack.append((entry.path, rel))
+                elif entry.is_file(follow_symlinks=False):
+                    if name in SKIP_NAMES:
+                        continue
+                    files[rel] = Path(entry.path)
+                    sizes[rel] = entry.stat(follow_symlinks=False).st_size
+                else:
+                    raise ValueError(f"Unsupported file: {entry.path}")
+    return dirs, files, sizes
+
+
+def scan(root):
+    dirs, files, _ = _scan(root)
     return dirs, files
 
 
-def make_plan(update, base, allow_overlap=False):
-    ud, uf = scan(update)
-    bd, bf = scan(base)
+def _make_plan_with_sizes(update, base, allow_overlap=False):
+    ud, uf, us = _scan(update)
+    bd, bf, bs = _scan(base)
     overlap = uf.keys() & bf.keys()
     if overlap and not allow_overlap:
         raise ValueError(f"Base-only tree overlaps update: {len(overlap)} paths")
     dirs = sorted(ud | bd)
-    files = dict(sorted((bf | uf).items()))
+    merged_files = bf | uf
+    merged_sizes = bs | us
+    files = dict(sorted(merged_files.items()))
+    sizes = {p: merged_sizes[p] for p in files}
     if any(len(p.encode("utf-8")) > 4096 for p in files):
         raise ValueError("Path exceeds 4096 bytes")
+    return dirs, files, sizes
+
+
+def make_plan(update, base, allow_overlap=False):
+    dirs, files, _ = _make_plan_with_sizes(update, base, allow_overlap=allow_overlap)
     return dirs, files
 
 
@@ -159,10 +177,9 @@ def tables(dirs, files, sizes, offsets):
 
 def build(update, base, output, expect_files, allow_overlap=False, label="Packing romfs.bin"):
     print(f"[KV_PROG] 0|{label}: Scanning files...", flush=True)
-    dirs, files = make_plan(update, base, allow_overlap=allow_overlap)
+    dirs, files, sizes = _make_plan_with_sizes(update, base, allow_overlap=allow_overlap)
     if expect_files is not None and len(files) != expect_files:
         raise ValueError(f"Expected {expect_files} files, found {len(files)}")
-    sizes = {p: src.stat().st_size for p, src in files.items()}
     total_bytes = sum(sizes.values())
     total_files = len(files)
     offsets = {}
@@ -224,31 +241,43 @@ def build(update, base, output, expect_files, allow_overlap=False, label="Packin
         last_pct = pct
 
     emit_prog(0, force=True)
-    with output.open("xb") as dst:
+    with output.open("xb", buffering=4 * 1024 * 1024) as dst:
         dst.write(header)
         dst.write(bytes(0x200 - len(header)))
+        written = 0x200
         for i, (path, src) in enumerate(files.items(), 1):
             target = 0x200 + offsets[path]
-            dst.write(bytes(target - dst.tell()))
+            pad = target - written
+            if pad:
+                dst.write(ZERO16[:pad] if pad <= 16 else bytes(pad))
+                written += pad
+            file_written = 0
             with src.open("rb") as inp:
                 while True:
                     chunk = inp.read(4 * 1024 * 1024)
                     if not chunk:
                         break
                     dst.write(chunk)
-                    done_bytes += len(chunk)
+                    n = len(chunk)
+                    file_written += n
+                    written += n
+                    done_bytes += n
                     emit_prog(i, force=False)
-            if dst.tell() != target + sizes[path]:
+            if file_written != sizes[path]:
                 raise ValueError(f"Input file changed while reading: {src}")
             if i % 500 == 0:
                 emit_prog(i, force=False)
             if i % 10000 == 0:
                 print(f"Wrote {i}/{total_files} files", flush=True)
         print(f"[KV_PROG] 99|{label}: Finalizing RomFS metadata tables...", flush=True)
-        dst.write(bytes(meta - dst.tell()))
+        pad = meta - written
+        if pad:
+            dst.write(ZERO16[:pad] if pad <= 16 else bytes(pad))
+            written += pad
         for part in parts:
             dst.write(part)
-    print(f"Built: {output} ({output.stat().st_size} bytes)", flush=True)
+            written += len(part)
+    print(f"Built: {output} ({written} bytes)", flush=True)
 
 
 def image_files(image):

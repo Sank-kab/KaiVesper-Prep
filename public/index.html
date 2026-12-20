@@ -7,353 +7,492 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="container">
-    <header class="topbar">
+  <div class="app-shell">
+    <!-- LEFT NAVIGATION RAIL -->
+    <aside class="sidebar">
+      <div class="sidebar-accent-bar" aria-hidden="true"><span></span><span></span></div>
+
       <div class="brand">
-        <div class="logo"><span class="jc l"></span><span class="jc r"></span></div>
+        <div class="logo" aria-hidden="true"><span class="jc l"></span><span class="jc r"></span></div>
         <div>
-          <h1>KaiVesper Prep</h1>
-          <p class="sub" data-i18n="subtitle">Windows Native .nup, ExeFS/RomFS &amp; kaiHEN Tool · by sank-kab</p>
+          <div class="brand-title-row">
+            <h1>KaiVesper Prep</h1>
+            <span class="ver-chip">v0.7.2</span>
+          </div>
+          <p class="sub" data-i18n="subtitle">Windows Native · Switch 2 Prep &amp; kaiHEN</p>
         </div>
       </div>
-      <div class="pills">
-        <select id="lang-select" class="lang-select" aria-label="Language">
-          <option value="en">English</option>
-          <option value="it">Italiano</option>
-          <option value="es">Español</option>
-          <option value="fr">Français</option>
-          <option value="de">Deutsch</option>
-          <option value="ja">日本語</option>
-        </select>
-        <span class="pill" id="pill-py">Python...</span>
-        <span class="pill" id="pill-nup">nup...</span>
+
+      <nav class="nav-list" role="tablist" aria-label="Workflow Modes">
+        <button class="mode-tab active" id="tab-btn-nup" data-mode="nup" role="tab" aria-selected="true" aria-controls="panel-nup">
+          <span class="nav-ico" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-title" data-i18n="tabNup">Extract .nup</span>
+            <span class="nav-sub" data-i18n="tabNupSub">Unpack &amp; patch .nup packages</span>
+          </span>
+        </button>
+
+        <button class="mode-tab" id="tab-btn-sw1" data-mode="sw1" role="tab" aria-selected="false" aria-controls="panel-sw1">
+          <span class="nav-ico" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-title" data-i18n="tabSw1">ExeFS + RomFS</span>
+            <span class="nav-sub" data-i18n="tabSw1Sub">Install SW1 / SW2 folders</span>
+          </span>
+        </button>
+
+        <button class="mode-tab" id="tab-btn-kaihen" data-mode="kaihen" role="tab" aria-selected="false" aria-controls="panel-kaihen">
+          <span class="nav-ico" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </span>
+          <span class="nav-text">
+            <span class="nav-title" data-i18n="tabKaihen">kaiHEN Setup</span>
+            <span class="nav-sub" data-i18n="tabKaihenSub">Patch, build &amp; launch HEN</span>
+          </span>
+        </button>
+      </nav>
+
+      <!-- CONNECTED TARGET DEVICE & QUICK CONSOLE TOOLS -->
+      <div class="sidebar-card">
+        <div class="sidebar-card-head">
+          <span class="sidebar-label" data-i18n="lblTargetDevice">Target Switch 2 / MicroSD</span>
+          <span class="micro-badge hidden" id="target-type-badge">SD</span>
+        </div>
+        <div class="target-row">
+          <select id="global-sd-drive" aria-label="Target Switch 2 or MicroSD"></select>
+          <button class="btn ghost icon-btn" id="btn-global-refresh" title="Refresh SD &amp; MTP" aria-label="Refresh SD and MTP">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+
+        <div class="quick-tools">
+          <button class="btn ghost small" id="btn-update-nro">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span data-i18n="btnUpdateNro">Update kaivesper.nro</span>
+          </button>
+          <button class="btn ghost small" id="btn-backup-saves">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            <span data-i18n="btnBackupSaves">Backup Saves</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- SYSTEM ENVIRONMENT & FOOTER -->
+      <div class="sidebar-footer">
+        <span class="sidebar-label" data-i18n="lblEnvStatus">System Environment</span>
+        <div class="env-pills">
+          <span class="pill" id="pill-py">Python...</span>
+          <span class="pill" id="pill-nup">nup...</span>
+          <span class="pill" id="pill-docker">Docker...</span>
+        </div>
         <button class="btn small accent hidden" id="btn-install-nup" data-i18n="btnInstallNup">1-Click Install nup</button>
-        <button class="btn small ghost" id="btn-update-nro" data-i18n="btnUpdateNro">Update kaivesper.nro</button>
-        <button class="btn small ghost" id="btn-backup-saves" data-i18n="btnBackupSaves">Backup Saves</button>
-        <button class="btn small danger" id="btn-quit" data-i18n="btnQuit">Quit</button>
-      </div>
-    </header>
 
-    <div class="info-banner" data-i18n-html="hostHintBanner">
-      No Host setup needed here — KaiVesper Prep places games cleanly in <code>/ns2jb-modloader/sw2/</code> or <code>/sw1/</code> on your MicroSD, and you pick your Host directly in <strong>KaiVesper -&gt; Hosts</strong> on Switch 2!
-    </div>
-
-    <div class="mode-tabs">
-      <button class="mode-tab active" id="tab-btn-nup" data-mode="nup" data-i18n="tabNup">Extract .nup</button>
-      <button class="mode-tab" id="tab-btn-sw1" data-mode="sw1" data-i18n="tabSw1">ExeFS + RomFS (SW1 / SW2)</button>
-      <button class="mode-tab" id="tab-btn-kaihen" data-mode="kaihen" data-i18n="tabKaihen">kaiHEN (Patch &amp; Launch)</button>
-      <span class="pill" id="pill-job" style="margin-left:auto" data-i18n="pillReady">Ready</span>
-    </div>
-
-    <!-- MODE 1: NUP EXTRACTOR -->
-    <section class="card" id="panel-nup">
-      <div class="card-head">
-        <h2 data-i18n="sec1Title">Extract .nup to MicroSD (ExeFS + RomFS)</h2>
-      </div>
-
-      <div class="grid">
-        <div class="field full">
-          <label for="nup-path" data-i18n="lblNupPath">.nup package file</label>
-          <div class="row">
-            <input type="text" id="nup-path" data-i18n-placeholder="phNupPath" placeholder="e.g. C:\Games\MyPackage.nup" />
-            <button class="btn ghost" id="btn-browse-nup" data-i18n="btnBrowse">Browse...</button>
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="game-name" data-i18n="lblGameName">Profile folder name (no spaces)</label>
-          <input type="text" id="game-name" data-i18n-placeholder="phGameName" placeholder="e.g. my-profile" />
-        </div>
-
-        <div class="field">
-          <label for="dest-mode" data-i18n="lblDestMode">Output destination</label>
-          <select id="dest-mode">
-            <option value="sd" data-i18n="optDestSd">Directly to MicroSD (auto /ns2jb-modloader/sw2 or sw1)</option>
-            <option value="custom" data-i18n="optDestCustom">Local PC folder</option>
+        <div class="footer-controls">
+          <select id="lang-select" class="lang-select" aria-label="Language">
+            <option value="en">English</option>
+            <option value="it">Italiano</option>
+            <option value="es">Español</option>
+            <option value="fr">Français</option>
+            <option value="de">Deutsch</option>
+            <option value="ja">日本語</option>
           </select>
+          <button class="btn small danger" id="btn-quit" data-i18n="btnQuit">Quit</button>
         </div>
+      </div>
+    </aside>
 
-        <div class="field" id="sd-field">
-          <label for="sd-drive" data-i18n="lblSdDrive">MicroSD Drive / Switch 2 MTP</label>
-          <div class="row">
-            <select id="sd-drive"></select>
-            <button class="btn ghost small" id="btn-refresh-drives" title="Refresh SD &amp; MTP">&#x21bb;</button>
-          </div>
-        </div>
+    <!-- MAIN WORKSPACE -->
+    <main class="workspace">
+      <header class="workspace-head">
+        <h2 class="workspace-title" id="workspace-title" data-i18n="sec1Title">Extract .nup to MicroSD (ExeFS + RomFS)</h2>
+        <span class="pill" id="pill-job" aria-live="polite" data-i18n="pillReady">Ready</span>
+      </header>
 
-        <div class="field hidden" id="custom-out-field">
-          <label for="out-dir" data-i18n="lblOutDir">Local output folder</label>
-          <div class="row">
-            <input type="text" id="out-dir" data-i18n-placeholder="phOutDir" placeholder="Blank = default folder" />
-            <button class="btn ghost" id="btn-browse-out" data-i18n="btnBrowse">Browse...</button>
-          </div>
-        </div>
-
-        <div class="field full">
-          <label class="check">
-            <input type="checkbox" id="auto-patch" checked />
-            <span data-i18n-html="lblAutoPatch">Auto-patch SDK compatibility (<code>FinishStartupLogo</code> + <code>MountTemporaryStorage -&gt; RamDisk</code> + <code>meta.bin</code> — recommended)</span>
-          </label>
-          <label class="check" style="margin-top:6px">
-            <input type="checkbox" id="nup-split-fat32" />
-            <span data-i18n-html="lblSplitFat32">Split <code>romfs.bin</code> into 4 GB parts for <strong>FAT32</strong> MicroSD (<code>kaiHEN 20261201+</code>)</span>
-          </label>
+      <div class="info-banner">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        <div data-i18n-html="hostHintBanner">
+          No Host setup needed here — KaiVesper Prep places games cleanly in <code>/ns2jb-modloader/sw2/</code> or <code>/sw1/</code> on your MicroSD, and you pick your Host directly in <strong>KaiVesper -&gt; Hosts</strong> on Switch 2!
         </div>
       </div>
 
-      <div class="actions">
-        <button class="btn primary" id="btn-start" data-i18n="btnStart">Extract &amp; Place on SD</button>
-        <button class="btn accent" id="btn-patch-sd" data-i18n="btnPatchSd">Patch Existing SD Games</button>
-        <button class="btn ghost" id="btn-patch-folder" data-i18n="btnPatchFolder">Patch Local Folder...</button>
-        <button class="btn danger hidden" id="btn-stop" data-i18n="btnStop">Cancel</button>
-        <button class="btn ghost hidden" id="btn-open-out" data-i18n="btnOpenOut">Open output folder</button>
-      </div>
-    </section>
-
-    <!-- MODE 2: UNENCRYPTED EXEFS + ROMFS (SWITCH 1 & SWITCH 2) -->
-    <section class="card hidden" id="panel-sw1">
-      <div class="card-head">
-        <h2 data-i18n="sec2Title">Install Unencrypted ExeFS + RomFS (Switch 1 &amp; Switch 2 -&gt; MicroSD)</h2>
-      </div>
-
-      <div class="grid">
-        <div class="field">
-          <label for="sw1-gen" data-i18n="lblTargetGen">Game type (target folder on SD)</label>
-          <select id="sw1-gen">
-            <option value="sw2" data-i18n="optGenSw2">Switch 2 (/ns2jb-modloader/sw2/)</option>
-            <option value="sw1" data-i18n="optGenSw1">Switch 1 (/ns2jb-modloader/sw1/)</option>
-          </select>
-        </div>
-
-        <div class="field">
-          <label for="sw1-name" data-i18n="lblGameName">Profile folder name (no spaces)</label>
-          <input type="text" id="sw1-name" data-i18n-placeholder="phGameName" placeholder="e.g. my-profile" />
-        </div>
-
-        <div class="field full">
-          <label for="sw1-parent" data-i18n="lblSw1Parent">Quick pick: Game folder containing exefs/ &amp; romfs/ (auto-fills below)</label>
-          <div class="row">
-            <input type="text" id="sw1-parent" data-i18n-placeholder="phSw1Parent" placeholder="Pick a folder that contains exefs/ and romfs/ (or romfs.bin)" />
-            <button class="btn accent" id="btn-browse-sw1-parent" data-i18n="btnPickFolder">Pick Folder...</button>
+      <!-- MODE 1: NUP EXTRACTOR -->
+      <section class="card" id="panel-nup" role="tabpanel" aria-labelledby="tab-btn-nup">
+        <div class="step-block">
+          <div class="step-head">
+            <div class="step-title"><span class="step-num">1</span><span data-i18n="step1PickNup">Package &amp; Profile</span></div>
           </div>
-        </div>
-
-        <div class="field full">
-          <label for="sw1-exefs" data-i18n="lblSw1Exefs">Unencrypted exefs/ folder (main.npdm is skipped safely)</label>
-          <div class="row">
-            <input type="text" id="sw1-exefs" data-i18n-placeholder="phSw1Exefs" placeholder="e.g. C:\Games\MyGame\exefs" />
-            <button class="btn ghost" id="btn-browse-sw1-exefs" data-i18n="btnBrowse">Browse...</button>
-          </div>
-        </div>
-
-        <div class="field full">
-          <label for="sw1-romfs" data-i18n="lblSw1Romfs">Unencrypted romfs/ folder OR romfs.bin file</label>
-          <div class="row">
-            <input type="text" id="sw1-romfs" data-i18n-placeholder="phSw1Romfs" placeholder="e.g. C:\Games\MyGame\romfs (or romfs.bin)" />
-            <button class="btn ghost" id="btn-browse-sw1-romfs-dir" data-i18n="btnPickFolder">Pick Folder...</button>
-            <button class="btn ghost" id="btn-browse-sw1-romfs-file" data-i18n="btnBrowseFile">File...</button>
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="sw1-dest-mode" data-i18n="lblDestMode">Output destination</label>
-          <select id="sw1-dest-mode">
-            <option value="sd" data-i18n="optDestSd">Directly to MicroSD (auto /ns2jb-modloader/sw2 or sw1)</option>
-            <option value="custom" data-i18n="optDestCustom">Local PC folder</option>
-          </select>
-        </div>
-
-        <div class="field" id="sw1-sd-field">
-          <label for="sw1-sd-drive" data-i18n="lblSdDrive">MicroSD Drive / Switch 2 MTP</label>
-          <div class="row">
-            <select id="sw1-sd-drive"></select>
-            <button class="btn ghost small" id="btn-sw1-refresh-drives" title="Refresh SD &amp; MTP">&#x21bb;</button>
-          </div>
-        </div>
-
-        <div class="field hidden" id="sw1-custom-out-field">
-          <label for="sw1-out-dir" data-i18n="lblOutDir">Local output folder</label>
-          <div class="row">
-            <input type="text" id="sw1-out-dir" data-i18n-placeholder="phOutDir" placeholder="Blank = default folder" />
-            <button class="btn ghost" id="btn-browse-sw1-out" data-i18n="btnBrowse">Browse...</button>
-          </div>
-        </div>
-
-        <div class="field full">
-          <label class="check">
-            <input type="checkbox" id="sw1-pack-romfs" checked />
-            <span data-i18n-html="lblSw1PackRomfs">Pack loose <code>romfs/</code> into <code>romfs.bin</code> on PC (recommended — instant load on Switch 2)</span>
-          </label>
-          <label class="check" style="margin-top:6px">
-            <input type="checkbox" id="sw1-split-fat32" />
-            <span data-i18n-html="lblSplitFat32">Split <code>romfs.bin</code> into 4 GB parts for <strong>FAT32</strong> MicroSD (<code>kaiHEN 20261201+</code>)</span>
-          </label>
-        </div>
-      </div>
-
-      <div class="actions">
-        <button class="btn primary" id="btn-sw1-start" data-i18n="btnSw1Start">Install ExeFS + RomFS to SD</button>
-        <button class="btn accent" id="btn-sw1-patch-sd" data-i18n="btnPatchSd">Patch Existing SD Games</button>
-        <button class="btn ghost" id="btn-sw1-patch-folder" data-i18n="btnPatchFolder">Patch Local Folder...</button>
-        <button class="btn danger hidden" id="btn-sw1-stop" data-i18n="btnStop">Cancel</button>
-        <button class="btn ghost hidden" id="btn-sw1-open-out" data-i18n="btnOpenOut">Open output folder</button>
-      </div>
-    </section>
-
-    <!-- MODE 3: KAIHEN PATCH & LAUNCH -->
-    <section class="card hidden" id="panel-kaihen">
-      <div class="card-head">
-        <h2 data-i18n="khPatchTitle">1. Prepare kaiHEN 20261201.1 (LayeredFS + Civ VII Semi-Untethered)</h2>
-        <span class="pill" id="pill-docker">Docker...</span>
-      </div>
-      <p class="hint" data-i18n-html="khPatchDesc">
-        <strong>Recommended:</strong> Click <strong>Patch &amp; Build kaiHEN 20261201.1</strong> for <code>meta.bin</code> auto-merge, loose-<code>exefs/</code> IPS mods, Switch 1/S2E R-launch fix (PR #47), and Civ VII <code>bootstrap.bin</code>. Or download stock <code>20261201.1</code> with zero Docker (already includes native <code>romfs.replace</code> &amp; FAT32 split!).
-      </p>
-
-      <div class="grid">
-        <div class="field full">
-          <label for="kh-stock-dir" data-i18n="lblKhStockDir">Stock kaiHEN folder (optional — leave blank to auto-download 20261201.1)</label>
-          <div class="row">
-            <input type="text" id="kh-stock-dir" data-i18n-placeholder="phKhStockDir" placeholder="Blank = auto-download official kaiHEN-20261201.1.zip" />
-            <button class="btn ghost" id="btn-browse-kh-stock" data-i18n="btnBrowse">Browse...</button>
-          </div>
-        </div>
-
-        <div class="field full">
-          <label for="kh-out-dir" data-i18n="lblKhOutDir">Output patched kaiHEN folder (optional — blank = default)</label>
-          <div class="row">
-            <input type="text" id="kh-out-dir" data-i18n-placeholder="phKhOutDir" placeholder="Blank = %USERPROFILE%\.kaivesper-prep\kaiHEN-20261201.1-kaivesper-patched" />
-            <button class="btn ghost" id="btn-browse-kh-out" data-i18n="btnBrowse">Browse...</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="actions">
-        <button class="btn primary" id="btn-kh-patch" data-i18n="btnKhPatch">Patch &amp; Build kaiHEN 20261201.1 (LFS + meta.bin + Civ)</button>
-        <button class="btn accent" id="btn-kh-download-stock" data-i18n="btnKhDownloadStock">Download Stock kaiHEN 20261201.1 (No Docker)</button>
-        <button class="btn danger hidden" id="btn-kh-patch-stop" data-i18n="btnStop">Cancel</button>
-        <button class="btn ghost hidden" id="btn-kh-open-out" data-i18n="btnOpenOut">Open output folder</button>
-      </div>
-
-      <hr class="divider" />
-
-      <div class="card-head">
-        <h2 data-i18n="khLaunchTitle">2. Launch or Install kaiHEN</h2>
-        <span class="pill" id="pill-kh-run" data-i18n="khIdle">Idle</span>
-      </div>
-
-      <div class="grid">
-        <div class="field full">
-          <label for="kh-launch-dir">
-            <span data-i18n="lblKhLaunchDir">kaiHEN folder to launch / install</span>
-            <span class="badge-inline hidden" id="kh-dir-badge"></span>
-          </label>
-          <div class="row">
-            <input type="text" id="kh-launch-dir" data-i18n-placeholder="phKhLaunchDir" placeholder="Auto-filled after Patch &amp; Build or Download (or pick an existing kaiHEN folder)" />
-            <button class="btn ghost" id="btn-browse-kh-launch" data-i18n="btnBrowse">Browse...</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="exploit-tabs" role="tablist">
-        <button class="exploit-tab active" id="btn-exploit-smilebasic" data-exploit="smilebasic" data-i18n="khExploitSmilebasic">SmileBASIC (PC / WSL2)</button>
-        <button class="exploit-tab" id="btn-exploit-civ" data-exploit="civ" data-i18n="khExploitCiv">Civilization VII (Semi-Untethered / SD)</button>
-      </div>
-
-      <!-- EXPLOIT PANE A: SMILEBASIC -->
-      <div class="exploit-pane" id="kh-pane-smilebasic">
-        <p class="hint" data-i18n-html="khSmilebasicDesc">
-          Runs <code>ns2jb</code> (<code>hen.cjs</code>) through <strong>WSL2 + Node.js</strong> (auto-downloads <code>ns2jb</code> on first launch). Open <strong>SmileBASIC</strong> in Direct mode on Switch 2 and enter the command shown below.
-        </p>
-
-        <div class="grid">
-          <div class="field">
-            <label for="kh-ip" data-i18n="lblKhIp">PC LAN IP (reachable by Switch 2)</label>
-            <select id="kh-ip"></select>
-          </div>
-
-          <div class="field">
-            <label for="kh-stdin" data-i18n="lblKhStdin">Send input to launcher (if prompted)</label>
-            <div class="row">
-              <input type="text" id="kh-stdin" data-i18n-placeholder="phKhStdin" placeholder="Optional stdin response..." />
-              <button class="btn ghost" id="btn-kh-send" data-i18n="btnSend">Send</button>
+          <div class="grid">
+            <div class="field full">
+              <label for="nup-path" data-i18n="lblNupPath">.nup package file</label>
+              <div class="row">
+                <input type="text" id="nup-path" data-i18n-placeholder="phNupPath" placeholder="e.g. C:\Games\MyPackage.nup" />
+                <button class="btn ghost" id="btn-browse-nup" data-i18n="btnBrowse">Browse...</button>
+              </div>
+            </div>
+            <div class="field full">
+              <label for="game-name" data-i18n="lblGameName">Profile folder name (no spaces)</label>
+              <input type="text" id="game-name" data-i18n-placeholder="phGameName" placeholder="e.g. my-profile" />
             </div>
           </div>
         </div>
 
-        <div class="actions">
-          <button class="btn success" id="btn-kh-launch" data-i18n="btnKhLaunch">Launch kaiHEN (SmileBASIC)</button>
-          <button class="btn danger hidden" id="btn-kh-stop" data-i18n="btnKhStop">Stop kaiHEN</button>
-          <button class="btn small ghost" id="btn-kh-clear" data-i18n="btnClear">Clear</button>
-        </div>
-
-        <div class="cmd-banner hidden" id="kh-cmd-banner">
-          <div>
-            <div class="cmd-label" data-i18n="khCmdLabel">Type this in SmileBASIC (Direct mode) on Switch 2:</div>
-            <code class="cmd-code" id="kh-cmd-code"></code>
+        <div class="step-block">
+          <div class="step-head">
+            <div class="step-title"><span class="step-num">2</span><span data-i18n="step2DestOptions">Destination &amp; Options</span></div>
           </div>
-          <button class="btn small primary" id="btn-kh-copy" data-i18n="btnCopy">Copy</button>
+          <div class="grid">
+            <div class="field">
+              <label for="dest-mode" data-i18n="lblDestMode">Output destination</label>
+              <select id="dest-mode">
+                <option value="sd" data-i18n="optDestSd">Directly to MicroSD / Switch 2 MTP (auto /ns2jb-modloader/sw2 or sw1)</option>
+                <option value="custom" data-i18n="optDestCustom">Local PC folder</option>
+              </select>
+            </div>
+
+            <div class="field" id="sd-field">
+              <label for="sd-drive" data-i18n="lblSdDrive">MicroSD Drive / Switch 2 (MTP)</label>
+              <div class="row">
+                <select id="sd-drive"></select>
+                <button class="btn ghost icon-btn" id="btn-refresh-drives" title="Refresh SD &amp; MTP" aria-label="Refresh SD and MTP">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="field hidden" id="custom-out-field">
+              <label for="out-dir" data-i18n="lblOutDir">Local output folder</label>
+              <div class="row">
+                <input type="text" id="out-dir" data-i18n-placeholder="phOutDir" placeholder="Blank = default folder" />
+                <button class="btn ghost" id="btn-browse-out" data-i18n="btnBrowse">Browse...</button>
+              </div>
+            </div>
+
+            <div class="field full">
+              <div class="switch-list">
+                <label class="switch-row">
+                  <input type="checkbox" id="auto-patch" checked />
+                  <span class="switch-text" data-i18n-html="lblAutoPatch">Auto-patch SDK compatibility (<code>FinishStartupLogo</code> + <code>MountTemporaryStorage -&gt; RamDisk</code> + <code>meta.bin</code>)</span>
+                  <span class="micro-badge ok" data-i18n="badgeRecommended">Recommended</span>
+                </label>
+                <label class="switch-row">
+                  <input type="checkbox" id="nup-split-fat32" />
+                  <span class="switch-text" data-i18n-html="lblSplitFat32">Split <code>romfs.bin</code> into 4 GB parts for <strong>FAT32</strong> MicroSD (<code>kaiHEN 20261201+</code>)</span>
+                  <span class="micro-badge warn" data-i18n="badgeExperimental">Experimental</span>
+                </label>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div class="success-banner hidden" id="kh-ready-banner" data-i18n-html="khReadyBanner">
-          <strong>kaiHEN Active!</strong> Quit SmileBASIC and launch a Switch 2 game while holding <strong>R</strong> (2nd launch opens <strong>hbmenu -&gt; KaiVesper</strong>). Keep this launcher running until SmileBASIC closes.
+        <div class="actions-split">
+          <div class="actions-group">
+            <button class="btn primary" id="btn-start">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span data-i18n="btnStart">Extract &amp; Place on SD</span>
+            </button>
+            <button class="btn danger hidden" id="btn-stop" data-i18n="btnStop">Cancel</button>
+            <button class="btn ghost hidden" id="btn-open-out" data-i18n="btnOpenOut">Open output folder</button>
+          </div>
+          <div class="actions-group">
+            <button class="btn accent" id="btn-patch-sd" data-i18n="btnPatchSd">Patch Existing SD Games</button>
+            <button class="btn ghost" id="btn-patch-folder" data-i18n="btnPatchFolder">Patch Local Folder...</button>
+          </div>
         </div>
+      </section>
 
-        <pre class="log compact" id="kh-log-view" style="margin-top:12px">Click "Launch kaiHEN" to start ns2jb hen.cjs through WSL2.</pre>
-      </div>
-
-      <!-- EXPLOIT PANE B: CIVILIZATION VII SEMI-UNTETHERED -->
-      <div class="exploit-pane hidden" id="kh-pane-civ">
-        <p class="hint" data-i18n-html="khCivDesc">
-          Installs <code>/kaihen/bootstrap.bin</code>, <code>/kaihen/bin/</code>, <code>/kaihen/lib/</code>, <code>system.json</code>, and <code>/hbmenu.nro</code> directly to your MicroSD for <strong>Civ VII Semi-Untethered</strong> (zero PC / WSL2 needed at boot). Existing <code>kaihen.ini</code>, <code>plugins/</code>, <code>contents/</code>, and Civ marker files are safely preserved.
-        </p>
-
-        <div class="grid">
+      <!-- MODE 2: UNENCRYPTED EXEFS + ROMFS (SWITCH 1 & SWITCH 2) -->
+      <section class="card hidden" id="panel-sw1" role="tabpanel" aria-labelledby="tab-btn-sw1">
+        <div class="step-block hero-pick">
+          <div class="step-head">
+            <div class="step-title"><span class="step-num">1</span><span data-i18n="step1QuickPick">Quick Pick Game Folder</span></div>
+          </div>
           <div class="field full">
-            <label for="kh-sd-drive" data-i18n="lblKhSdDrive">MicroSD Drive (for 1-Click Civ VII / SD Install)</label>
+            <label for="sw1-parent" data-i18n="lblSw1Parent">Pick a game folder containing exefs/ &amp; romfs/ (auto-fills everything)</label>
             <div class="row">
-              <select id="kh-sd-drive"></select>
-              <button class="btn ghost small" id="btn-kh-refresh-drives" title="Refresh SD drives">&#x21bb;</button>
+              <input type="text" id="sw1-parent" data-i18n-placeholder="phSw1Parent" placeholder="Pick a folder that contains exefs/ and romfs/ (or romfs.bin)" />
+              <button class="btn primary" id="btn-browse-sw1-parent" data-i18n="btnPickFolder">Pick Folder...</button>
+            </div>
+          </div>
+          <div class="detect-badges hidden" id="sw1-detect-badges"></div>
+        </div>
+
+        <details class="disclosure" id="sw1-manual-details">
+          <summary data-i18n="lblManualPaths">Manual exefs/ &amp; romfs/ paths (optional override)</summary>
+          <div class="disclosure-body">
+            <div class="grid" style="margin-top:10px">
+              <div class="field full">
+                <label for="sw1-exefs" data-i18n="lblSw1Exefs">Unencrypted exefs/ folder (main.npdm is skipped safely)</label>
+                <div class="row">
+                  <input type="text" id="sw1-exefs" data-i18n-placeholder="phSw1Exefs" placeholder="e.g. C:\Games\MyGame\exefs" />
+                  <button class="btn ghost" id="btn-browse-sw1-exefs" data-i18n="btnBrowse">Browse...</button>
+                </div>
+              </div>
+
+              <div class="field full">
+                <label for="sw1-romfs" data-i18n="lblSw1Romfs">Unencrypted romfs/ folder OR romfs.bin file</label>
+                <div class="row">
+                  <input type="text" id="sw1-romfs" data-i18n-placeholder="phSw1Romfs" placeholder="e.g. C:\Games\MyGame\romfs (or romfs.bin)" />
+                  <button class="btn ghost" id="btn-browse-sw1-romfs-dir" data-i18n="btnPickFolder">Pick Folder...</button>
+                  <button class="btn ghost" id="btn-browse-sw1-romfs-file" data-i18n="btnBrowseFile">File...</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div class="step-block">
+          <div class="step-head">
+            <div class="step-title"><span class="step-num">2</span><span data-i18n="step2ProfileDest">Profile, Destination &amp; Options</span></div>
+          </div>
+          <div class="grid">
+            <div class="field">
+              <label for="sw1-name" data-i18n="lblGameName">Profile folder name (no spaces)</label>
+              <input type="text" id="sw1-name" data-i18n-placeholder="phGameName" placeholder="e.g. my-profile" />
+            </div>
+
+            <div class="field">
+              <label for="sw1-gen" data-i18n="lblTargetGen">Game type (target folder on SD)</label>
+              <select id="sw1-gen">
+                <option value="sw2" data-i18n="optGenSw2">Switch 2 (/ns2jb-modloader/sw2/)</option>
+                <option value="sw1" data-i18n="optGenSw1">Switch 1 (/ns2jb-modloader/sw1/)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="sw1-dest-mode" data-i18n="lblDestMode">Output destination</label>
+              <select id="sw1-dest-mode">
+                <option value="sd" data-i18n="optDestSd">Directly to MicroSD / Switch 2 MTP (auto /ns2jb-modloader/sw2 or sw1)</option>
+                <option value="custom" data-i18n="optDestCustom">Local PC folder</option>
+              </select>
+            </div>
+
+            <div class="field" id="sw1-sd-field">
+              <label for="sw1-sd-drive" data-i18n="lblSdDrive">MicroSD Drive / Switch 2 (MTP)</label>
+              <div class="row">
+                <select id="sw1-sd-drive"></select>
+                <button class="btn ghost icon-btn" id="btn-sw1-refresh-drives" title="Refresh SD &amp; MTP" aria-label="Refresh SD and MTP">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="field hidden" id="sw1-custom-out-field">
+              <label for="sw1-out-dir" data-i18n="lblOutDir">Local output folder</label>
+              <div class="row">
+                <input type="text" id="sw1-out-dir" data-i18n-placeholder="phOutDir" placeholder="Blank = default folder" />
+                <button class="btn ghost" id="btn-browse-sw1-out" data-i18n="btnBrowse">Browse...</button>
+              </div>
+            </div>
+
+            <div class="field full">
+              <div class="switch-list">
+                <label class="switch-row">
+                  <input type="checkbox" id="sw1-pack-romfs" checked />
+                  <span class="switch-text" data-i18n-html="lblSw1PackRomfs">Pack loose <code>romfs/</code> into <code>romfs.bin</code> on PC (instant load on Switch 2)</span>
+                  <span class="micro-badge ok" data-i18n="badgeRecommended">Recommended</span>
+                </label>
+                <label class="switch-row">
+                  <input type="checkbox" id="sw1-split-fat32" />
+                  <span class="switch-text" data-i18n-html="lblSplitFat32">Split <code>romfs.bin</code> into 4 GB parts for <strong>FAT32</strong> MicroSD (<code>kaiHEN 20261201+</code>)</span>
+                  <span class="micro-badge warn" data-i18n="badgeExperimental">Experimental</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="actions-split">
+          <div class="actions-group">
+            <button class="btn primary" id="btn-sw1-start">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span data-i18n="btnSw1Start">Install ExeFS + RomFS to SD</span>
+            </button>
+            <button class="btn danger hidden" id="btn-sw1-stop" data-i18n="btnStop">Cancel</button>
+            <button class="btn ghost hidden" id="btn-sw1-open-out" data-i18n="btnOpenOut">Open output folder</button>
+          </div>
+          <div class="actions-group">
+            <button class="btn accent" id="btn-sw1-patch-sd" data-i18n="btnPatchSd">Patch Existing SD Games</button>
+            <button class="btn ghost" id="btn-sw1-patch-folder" data-i18n="btnPatchFolder">Patch Local Folder...</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- MODE 3: KAIHEN PATCH & LAUNCH -->
+      <section class="card hidden" id="panel-kaihen" role="tabpanel" aria-labelledby="tab-btn-kaihen">
+        <div class="step-block">
+          <div class="step-head">
+            <div class="step-title"><span class="step-num">1</span><span data-i18n="khPatchTitle">Prepare kaiHEN 20261208-v14 (PR #63/#65/#70 + LayeredFS + Civ VII)</span></div>
+          </div>
+          <p class="hint" data-i18n-html="khPatchDesc">
+            <strong>Recommended:</strong> Click <strong>Patch &amp; Build kaiHEN 20261208-v14</strong> for protocol v14 (PR #63 plugin reload, PR #65 HEN hot-reload, PR #70 R-launch fix), <code>meta.bin</code> auto-merge, loose-<code>exefs/</code> IPS mods, Switch 1/S2E R-launch fix (PR #47), and Civ VII <code>bootstrap.bin</code>. Or download stock <code>20261201.1</code> with zero Docker.
+          </p>
+
+          <details class="disclosure">
+            <summary data-i18n="lblAdvancedFolders">Advanced folder overrides (optional)</summary>
+            <div class="disclosure-body">
+              <div class="grid" style="margin-top:10px">
+                <div class="field full">
+                  <label for="kh-stock-dir" data-i18n="lblKhStockDir">Stock kaiHEN folder (optional — leave blank to auto-download 20261201.1)</label>
+                  <div class="row">
+                    <input type="text" id="kh-stock-dir" data-i18n-placeholder="phKhStockDir" placeholder="Blank = auto-download official kaiHEN-20261201.1.zip" />
+                    <button class="btn ghost" id="btn-browse-kh-stock" data-i18n="btnBrowse">Browse...</button>
+                  </div>
+                </div>
+
+                <div class="field full">
+                  <label for="kh-out-dir" data-i18n="lblKhOutDir">Output patched kaiHEN folder (optional — blank = default)</label>
+                  <div class="row">
+                    <input type="text" id="kh-out-dir" data-i18n-placeholder="phKhOutDir" placeholder="Blank = %USERPROFILE%\.kaivesper-prep\kaiHEN-20261208-v14-kaivesper-patched" />
+                    <button class="btn ghost" id="btn-browse-kh-out" data-i18n="btnBrowse">Browse...</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <div class="actions">
+            <button class="btn primary" id="btn-kh-patch">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span data-i18n="btnKhPatch">Patch &amp; Build kaiHEN 20261208-v14</span>
+            </button>
+            <button class="btn ghost" id="btn-kh-download-stock" data-i18n="btnKhDownloadStock">Download Stock kaiHEN 20261201.1 (No Docker)</button>
+            <button class="btn danger hidden" id="btn-kh-patch-stop" data-i18n="btnStop">Cancel</button>
+            <button class="btn ghost hidden" id="btn-kh-open-out" data-i18n="btnOpenOut">Open output folder</button>
+          </div>
+        </div>
+
+        <div class="step-block" style="margin-bottom:0">
+          <div class="step-head">
+            <div class="step-title"><span class="step-num">2</span><span data-i18n="khLaunchTitle">Launch or Install kaiHEN</span></div>
+            <span class="pill" id="pill-kh-run" data-i18n="khIdle">Idle</span>
+          </div>
+
+          <div class="grid">
+            <div class="field full">
+              <label for="kh-launch-dir">
+                <span data-i18n="lblKhLaunchDir">kaiHEN folder to launch / install</span>
+                <span class="badge-inline hidden" id="kh-dir-badge"></span>
+              </label>
+              <div class="row">
+                <input type="text" id="kh-launch-dir" data-i18n-placeholder="phKhLaunchDir" placeholder="Auto-filled after Patch &amp; Build or Download (or pick an existing kaiHEN folder)" />
+                <button class="btn ghost" id="btn-browse-kh-launch" data-i18n="btnBrowse">Browse...</button>
+              </div>
             </div>
           </div>
 
-          <div class="field full">
-            <label class="check">
-              <input type="checkbox" id="kh-civ-skipcheck" checked />
-              <span data-i18n-html="lblKhCivSkipCheck">Create <code>/kaihen/civswitchfs-skipcheck</code> (required for custom/patched kaiHEN with CivSwitchFS)</span>
-            </label>
+          <div class="exploit-tabs" role="tablist">
+            <button class="exploit-tab active" id="btn-exploit-smilebasic" data-exploit="smilebasic" role="tab" aria-selected="true" data-i18n="khExploitSmilebasic">SmileBASIC (PC / WSL2)</button>
+            <button class="exploit-tab" id="btn-exploit-civ" data-exploit="civ" role="tab" aria-selected="false" data-i18n="khExploitCiv">Civilization VII (Semi-Untethered / SD)</button>
+          </div>
+
+          <!-- EXPLOIT PANE A: SMILEBASIC -->
+          <div class="exploit-pane" id="kh-pane-smilebasic">
+            <p class="hint" data-i18n-html="khSmilebasicDesc">
+              Runs <code>ns2jb</code> (<code>hen.cjs</code>) through <strong>WSL2 + Node.js</strong> (auto-downloads <code>ns2jb</code> on first launch). Open <strong>SmileBASIC</strong> in Direct mode on Switch 2 and enter the command shown below.
+            </p>
+
+            <div class="grid">
+              <div class="field">
+                <label for="kh-ip" data-i18n="lblKhIp">PC LAN IP (reachable by Switch 2)</label>
+                <select id="kh-ip"></select>
+              </div>
+
+              <div class="field">
+                <label for="kh-stdin" data-i18n="lblKhStdin">Send input to launcher (if prompted)</label>
+                <div class="row">
+                  <input type="text" id="kh-stdin" data-i18n-placeholder="phKhStdin" placeholder="Optional stdin response..." />
+                  <button class="btn ghost" id="btn-kh-send" data-i18n="btnSend">Send</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="actions">
+              <button class="btn success" id="btn-kh-launch" data-i18n="btnKhLaunch">Launch kaiHEN (SmileBASIC)</button>
+              <button class="btn danger hidden" id="btn-kh-stop" data-i18n="btnKhStop">Stop kaiHEN</button>
+              <button class="btn small ghost" id="btn-kh-clear" data-i18n="btnClear">Clear</button>
+            </div>
+
+            <div class="cmd-banner hidden" id="kh-cmd-banner">
+              <div>
+                <div class="cmd-label" data-i18n="khCmdLabel">Type this in SmileBASIC (Direct mode) on Switch 2:</div>
+                <code class="cmd-code" id="kh-cmd-code"></code>
+              </div>
+              <button class="btn small primary" id="btn-kh-copy" data-i18n="btnCopy">Copy</button>
+            </div>
+
+            <div class="success-banner hidden" id="kh-ready-banner" data-i18n-html="khReadyBanner">
+              <strong>kaiHEN Active!</strong> Quit SmileBASIC and launch a Switch 2 game while holding <strong>R</strong> (2nd launch opens <strong>hbmenu -&gt; KaiVesper</strong>). Keep this launcher running until SmileBASIC closes.
+            </div>
+
+            <div class="log-box compact" id="kh-log-view" role="log" aria-live="polite"></div>
+          </div>
+
+          <!-- EXPLOIT PANE B: CIVILIZATION VII SEMI-UNTETHERED -->
+          <div class="exploit-pane hidden" id="kh-pane-civ">
+            <p class="hint" data-i18n-html="khCivDesc">
+              Installs <code>/kaihen/bootstrap.bin</code>, <code>/kaihen/bin/</code>, <code>/kaihen/lib/</code>, <code>system.json</code>, and <code>/hbmenu.nro</code> directly to your MicroSD for <strong>Civ VII Semi-Untethered</strong> (zero PC / WSL2 needed at boot). Existing <code>kaihen.ini</code>, <code>plugins/</code>, <code>contents/</code>, and Civ marker files are safely preserved.
+            </p>
+
+            <div class="grid">
+              <div class="field full">
+                <label for="kh-sd-drive" data-i18n="lblKhSdDrive">MicroSD Drive / Switch 2 MTP (for 1-Click Civ VII / SD Install)</label>
+                <div class="row">
+                  <select id="kh-sd-drive"></select>
+                  <button class="btn ghost icon-btn" id="btn-kh-refresh-drives" title="Refresh SD &amp; MTP" aria-label="Refresh SD and MTP">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="field full">
+                <label class="switch-row">
+                  <input type="checkbox" id="kh-civ-skipcheck" checked />
+                  <span class="switch-text" data-i18n-html="lblKhCivSkipCheck">Create <code>/kaihen/civswitchfs-skipcheck</code> (required for custom/patched kaiHEN with CivSwitchFS)</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="actions">
+              <button class="btn primary" id="btn-kh-install-sd" data-i18n="btnKhInstallSd">Install kaiHEN to SD (Civ VII / Semi-Untethered)</button>
+            </div>
+
+            <div class="info-banner" style="margin-top:14px">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              <div data-i18n-html="khCivNextSteps">
+                <strong>First time with Civ VII?</strong> Make sure the <code>Civ-Autoloader</code> exploit save is installed in Civilization VII on your console, and click <strong>Update kaivesper.nro</strong> in the sidebar if KaiVesper is not on your SD yet. Then eject the MicroSD, <strong>reboot Switch 2 once</strong>, and launch <strong>Civilization VII</strong>!
+              </div>
+            </div>
           </div>
         </div>
+      </section>
 
-        <div class="actions">
-          <button class="btn primary" id="btn-kh-install-sd" data-i18n="btnKhInstallSd">Install kaiHEN to SD (Civ VII / Semi-Untethered)</button>
+      <!-- LIVE ACTIVITY LOG -->
+      <section class="card log-card">
+        <div class="card-head">
+          <h2 data-i18n="sec3Title">Activity Log</h2>
+          <div class="actions-group">
+            <button class="btn small ghost" id="btn-copy-log" data-i18n="btnCopyLog">Copy</button>
+            <button class="btn small ghost" id="btn-clear-log" data-i18n="btnClear">Clear</button>
+          </div>
         </div>
-
-        <div class="info-banner" style="margin-top:14px" data-i18n-html="khCivNextSteps">
-          <strong>First time with Civ VII?</strong> Make sure the <code>Civ-Autoloader</code> exploit save is installed in Civilization VII on your console, and click <strong>Update kaivesper.nro</strong> (top bar) if KaiVesper is not on your SD yet. Then eject the MicroSD, <strong>reboot Switch 2 once</strong>, and launch <strong>Civilization VII</strong>!
+        <div class="progress-wrap hidden" id="job-progress-wrap">
+          <div class="progress-head">
+            <span id="job-progress-detail">Working...</span>
+            <strong id="job-progress-pct">0%</strong>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="job-progress-fill" style="width:0%"></div>
+          </div>
         </div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2 data-i18n="sec3Title">Processing Log</h2>
-        <button class="btn small ghost" id="btn-clear-log" data-i18n="btnClear">Clear</button>
-      </div>
-      <div class="progress-wrap hidden" id="job-progress-wrap">
-        <div class="progress-head">
-          <span id="job-progress-detail">Working...</span>
-          <strong id="job-progress-pct">0%</strong>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" id="job-progress-fill" style="width:0%"></div>
-        </div>
-      </div>
-      <pre class="log" id="log-view">Select a .nup file or Switch 1 exefs/romfs folders and click Start.</pre>
-    </section>
+        <div class="log-box" id="log-view" role="log" aria-live="polite"></div>
+      </section>
+    </main>
   </div>
 
-  <div class="toast hidden" id="toast"></div>
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
   <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>

@@ -85,102 +85,75 @@ diff --git a/layeredfs/codefs_runtime.cpp b/layeredfs/codefs_runtime.cpp
  extern LayeredFs::CodeFsBindingTable* layeredfsCodeFsBindings
      __attribute__((visibility("hidden")));
  // FS functions, from HEN's profile of the FS image (codefs_entry.S).
-@@ -144,6 +146,227 @@
+@@ -144,6 +146,160 @@
      };
  }
  
-+
 +constexpr uint64_t MetaStateAllocationSize = 0x1000;
 +constexpr uint32_t MetaInvalidFileResult = 0xd401;
 +constexpr uint32_t MetaMaxSystemResource = 0x40000000u;
 +constexpr uint32_t MetaMaxMainThreadStack = 0x10000000u;
++constexpr uint32_t MetaMagic = 0x4154454Du;
 +
 +struct MetaNpdmState {
 +    void* file;
 +    FsBlockMethods blocks;
 +    int64_t file_size;
-+    uint8_t header[0x20];
-+    bool retained;
++    uint32_t header[8];
 +};
 +
 +static_assert(sizeof(MetaNpdmState) <= MetaStateAllocationSize);
 +
-+uint32_t loadLe32(const uint8_t* bytes) {
-+    return static_cast<uint32_t>(bytes[0]) |
-+           (static_cast<uint32_t>(bytes[1]) << 8) |
-+           (static_cast<uint32_t>(bytes[2]) << 16) |
-+           (static_cast<uint32_t>(bytes[3]) << 24);
-+}
-+
-+void storeLe32(uint8_t* bytes, uint32_t value) {
-+    bytes[0] = static_cast<uint8_t>(value & 0xffu);
-+    bytes[1] = static_cast<uint8_t>((value >> 8) & 0xffu);
-+    bytes[2] = static_cast<uint8_t>((value >> 16) & 0xffu);
-+    bytes[3] = static_cast<uint8_t>((value >> 24) & 0xffu);
-+}
-+
-+bool sameNameAsciiCi(const char* first, const char* second) {
-+    if (!first || !second) return false;
-+    for (size_t index = 0; index < CodeFsNameCapacity; index++) {
-+        char a = first[index];
-+        char b = second[index];
-+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + ('a' - 'A'));
-+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + ('a' - 'A'));
-+        if (a != b) return false;
-+        if (a == '\0') return true;
-+    }
-+    return false;
-+}
-+
 +bool hasLooseMeta(const CodeFsMountWorkspace& workspace) {
 +    for (size_t index = 0; index < workspace.loose_count; index++) {
-+        if (sameNameAsciiCi(workspace.loose_files[index].name, "meta.bin"))
++        if (sameName(workspace.loose_files[index].name, "meta.bin"))
 +            return true;
 +    }
 +    return false;
++}
++
++__attribute__((noinline))
++bool readMetaHeader(const CodeFsFileMethods& methods, void* file,
++                    int64_t* size_out, uint32_t* words) {
++    return !methods.get_size(file, size_out) && *size_out >= 0x80 &&
++           readNativeFile(file, 0, words, 0x20) && words[0] == MetaMagic;
 +}
 +
 +uint32_t readMergedMeta(void* view, uint64_t* count, int64_t offset,
 +                        const CodeFsFileBuffer* buffer, int64_t size,
 +                        uint32_t option) {
 +    auto* state = static_cast<MetaNpdmState*>(view);
-+    if (!count || !buffer || !buffer->data || offset < 0 || size < 0 ||
-+        static_cast<uint64_t>(size) > buffer->capacity || option)
-+        return MetaInvalidFileResult;
 +    const uint32_t result = nativeCodeFsFileMethods().read(
 +        state->file, count, offset, buffer, size, option);
-+    if (!result && *count > 0 &&
++    if (!result && *count &&
 +        static_cast<uint64_t>(offset) < sizeof(state->header)) {
 +        const uint64_t start = static_cast<uint64_t>(offset);
-+        uint64_t avail = sizeof(state->header) - start;
-+        if (*count < avail) avail = *count;
++        const uint64_t rem = sizeof(state->header) - start;
++        const uint64_t avail = *count < rem ? *count : rem;
 +        auto* dst = static_cast<uint8_t*>(buffer->data);
++        const auto* src = reinterpret_cast<const uint8_t*>(state->header);
 +        for (uint64_t i = 0; i < avail; i++)
-+            dst[i] = state->header[start + i];
++            dst[i] = src[start + i];
 +    }
 +    return result;
 +}
 +
 +uint32_t sizeMergedMeta(void* view, int64_t* size) {
-+    const auto* state = static_cast<const MetaNpdmState*>(view);
 +    if (!size) return MetaInvalidFileResult;
-+    *size = state->file_size;
++    *size = static_cast<const MetaNpdmState*>(view)->file_size;
 +    return 0;
 +}
 +
 +void destroyMergedMeta(void* pointer) {
 +    auto* state = static_cast<MetaNpdmState*>(pointer);
 +    const FsBlockMethods blocks = state->blocks;
-+    void* file = state->file;
-+    const bool retained = state->retained;
-+    if (retained) nativeCodeFsFileMethods().release(file);
++    nativeCodeFsFileMethods().release(state->file);
 +    blocks.release(blocks.manager, state, MetaStateAllocationSize);
 +}
 +
 +void tryMergeMetaNpdm(void* native_file,
 +                      const CodeFsMountWorkspace* workspace) {
-+    if (!native_file || !workspace || !layeredfsSdFilesystem ||
-+        !layeredfsFsBlockManager || !layeredfsCodeFsBindings ||
++    if (!workspace || !layeredfsSdFilesystem || !layeredfsFsBlockManager ||
 +        !hasLooseMeta(*workspace))
 +        return;
 +
@@ -190,15 +163,12 @@ diff --git a/layeredfs/codefs_runtime.cpp b/layeredfs/codefs_runtime.cpp
 +           workspace->loose_path[used]; used++) {
 +        meta_path[used] = workspace->loose_path[used];
 +    }
-+    if (!used || used >= CodeFsModPathCapacity - 1) return;
++    if (!used) return;
 +    constexpr char MetaSuffix[] = "/meta.bin";
 +    for (size_t i = 0; i < sizeof(MetaSuffix); i++)
 +        meta_path[used + i] = MetaSuffix[i];
 +
 +    const CodeFsFileMethods methods = nativeCodeFsFileMethods();
-+    if (!methods.open || !methods.read || !methods.get_size || !methods.release)
-+        return;
-+
 +    void* meta_file = nullptr;
 +    CodeFsFileOutput meta_out = {&meta_file};
 +    if (methods.open(layeredfsSdFilesystem, &meta_out, meta_path, 1) ||
@@ -206,82 +176,47 @@ diff --git a/layeredfs/codefs_runtime.cpp b/layeredfs/codefs_runtime.cpp
 +        return;
 +
 +    int64_t meta_size = 0;
-+    uint8_t target_meta[0x20];
-+    const bool meta_ok = !methods.get_size(meta_file, &meta_size) &&
-+        meta_size >= 0x80 &&
-+        readNativeFile(meta_file, 0, target_meta, sizeof(target_meta));
++    uint32_t target_w[8];
++    const bool meta_ok = readMetaHeader(methods, meta_file, &meta_size, target_w);
 +    methods.release(meta_file);
-+    if (!meta_ok ||
-+        target_meta[0] != 'M' || target_meta[1] != 'E' ||
-+        target_meta[2] != 'T' || target_meta[3] != 'A')
-+        return;
++    if (!meta_ok) return;
 +
 +    int64_t npdm_size = 0;
-+    uint8_t merged_header[0x20];
-+    if (methods.get_size(native_file, &npdm_size) || npdm_size < 0x80 ||
-+        !readNativeFile(native_file, 0, merged_header, sizeof(merged_header)) ||
-+        merged_header[0] != 'M' || merged_header[1] != 'E' ||
-+        merged_header[2] != 'T' || merged_header[3] != 'A')
++    uint32_t merged_w[8];
++    if (!readMetaHeader(methods, native_file, &npdm_size, merged_w))
 +        return;
 +
-+    const uint32_t host_rem = loadLe32(merged_header + 0x10);
-+    const uint32_t target_rem = loadLe32(target_meta + 0x10);
-+    const uint32_t host_sys = loadLe32(merged_header + 0x14);
-+    const uint32_t target_sys = loadLe32(target_meta + 0x14);
-+    const uint32_t host_stk = loadLe32(merged_header + 0x1C);
-+    const uint32_t target_stk = loadLe32(target_meta + 0x1C);
-+
++    // Synthetic fallback meta.bin has MainThreadPriority (byte 0x0E) == 0:
++    // only raise SystemResourceSize (>), never zero/shrink Host memory sizes.
++    const bool is_synth = (target_w[3] & 0x00FF0000u) == 0;
 +    bool changed = false;
-+    if (target_rem != host_rem && target_rem <= MetaMaxSystemResource &&
-+        (target_rem & 0x1FFFFFu) == 0) {
-+        storeLe32(merged_header + 0x10, target_rem);
-+        changed = true;
++    for (int idx = 4; idx <= 5; idx++) {
++        const uint32_t tv = target_w[idx];
++        const uint32_t hv = merged_w[idx];
++        if ((is_synth ? (idx == 5 && tv > hv) : (tv != hv)) &&
++            tv <= MetaMaxSystemResource && (tv & 0x1FFFFFu) == 0) {
++            merged_w[idx] = tv;
++            changed = true;
++        }
 +    }
-+    if (target_sys != host_sys && target_sys <= MetaMaxSystemResource &&
-+        (target_sys & 0x1FFFFFu) == 0) {
-+        storeLe32(merged_header + 0x14, target_sys);
-+        changed = true;
-+    }
-+    if (target_stk > host_stk && target_stk <= MetaMaxMainThreadStack &&
++    const uint32_t target_stk = target_w[7];
++    if (target_stk > merged_w[7] && target_stk <= MetaMaxMainThreadStack &&
 +        (target_stk & 0xFFFu) == 0) {
-+        storeLe32(merged_header + 0x1C, target_stk);
++        merged_w[7] = target_stk;
 +        changed = true;
 +    }
-+    const uint32_t final_sys = loadLe32(merged_header + 0x14);
-+    // OptimizeMemoryAllocation (0x10) is valid only when SystemResourceSize > 0
-+    if (final_sys == 0 && (merged_header[0x0C] & 0x10u) != 0) {
-+        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] & ~0x10u);
-+        changed = true;
-+    } else if (final_sys > 0 && (target_meta[0x0C] & 0x10u) != 0 &&
-+               (merged_header[0x0C] & 0x10u) == 0) {
-+        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] | 0x10u);
-+        changed = true;
-+    }
-+    // DisableDeviceAddressSpaceMerge (0x20) is independent of SystemResourceSize
-+    if ((target_meta[0x0C] & 0x20u) != 0 && (merged_header[0x0C] & 0x20u) == 0) {
-+        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] | 0x20u);
-+        changed = true;
-+    }
-+    // EnableAliasRegionExtraSize (0x40)
-+    if ((target_meta[0x0C] & 0x40u) != 0 && (merged_header[0x0C] & 0x40u) == 0) {
-+        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] | 0x40u);
-+        changed = true;
-+    }
-+    // Clear PreventCodeReads / XOM (0x0C bit 7) and FW 23+ EnableShadowStack (0x0D bit 0)
-+    // so target binaries & Stand-in never fault on Hosts that enforced XOM or CET.
-+    if ((merged_header[0x0C] & 0x80u) != 0) {
-+        merged_header[0x0C] = static_cast<uint8_t>(merged_header[0x0C] & ~0x80u);
-+        changed = true;
-+    }
-+    if ((merged_header[0x0D] & 0x01u) != 0) {
-+        merged_header[0x0D] = static_cast<uint8_t>(merged_header[0x0D] & ~0x01u);
-+        changed = true;
-+    }
-+    // On Switch 1 titles, adopt target Is64Bit + AddressSpaceType (32<->64-bit, 36->39-bit)
-+    if ((workspace->program_id >> 56) == 0x01 &&
-+        (target_meta[0x0C] & 0x0Fu) != (merged_header[0x0C] & 0x0Fu)) {
-+        merged_header[0x0C] = static_cast<uint8_t>(
-+            (merged_header[0x0C] & ~0x0Fu) | (target_meta[0x0C] & 0x0Fu));
++
++    // Branchless flag merge on 0x0C (bits 0..7) and 0x0D (bits 8..15):
++    // clear XOM (0x0C:7) and CET shadow stack (0x0D:0), adopt 0x0C:5-6,
++    // gate OptimizeMemoryAllocation (0x0C:4) on final SystemResourceSize > 0,
++    // and adopt SW1 Is64Bit + AddressSpaceType (0x0C:0-3).
++    const uint32_t old_w3 = merged_w[3];
++    uint32_t new_w3 = (old_w3 & ~0x0180u) | (target_w[3] & 0x60u);
++    new_w3 = merged_w[5] ? (new_w3 | (target_w[3] & 0x10u)) : (new_w3 & ~0x10u);
++    if ((workspace->program_id >> 56) == 0x01)
++        new_w3 = (new_w3 & ~0x0Fu) | (target_w[3] & 0x0Fu);
++    if (new_w3 != old_w3) {
++        merged_w[3] = new_w3;
 +        changed = true;
 +    }
 +    if (!changed) return;
@@ -296,24 +231,22 @@ diff --git a/layeredfs/codefs_runtime.cpp b/layeredfs/codefs_runtime.cpp
 +    state->file = native_file;
 +    state->blocks = blocks;
 +    state->file_size = npdm_size;
-+    for (size_t i = 0; i < sizeof(state->header); i++)
-+        state->header[i] = merged_header[i];
-+    state->retained = true;
++    for (int i = 0; i < 8; i++)
++        state->header[i] = merged_w[i];
 +
 +    CodeFsVirtualFileOps ops = {};
 +    ops.read = readMergedMeta;
 +    ops.get_size = sizeMergedMeta;
 +    ops.destroy = destroyMergedMeta;
 +    if (!bindVirtualFile(native_file, state, ops)) {
-+        state->retained = false;
-+        destroyMergedMeta(state);
++        blocks.release(blocks.manager, state, MetaStateAllocationSize);
 +    }
 +}
 +
  } // namespace
  } // namespace LayeredFs
  
-@@ -239,12 +462,18 @@
+@@ -239,12 +395,18 @@
          __atomic_store_n(&slot->open_lock, 0, __ATOMIC_RELEASE);
      }
      if (selected) {
